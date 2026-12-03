@@ -25,19 +25,22 @@ sqlalchemy_version = tuple(
 
 class ClickHouseExecutionContext(ClickHouseExecutionContextBase):
     def pre_exec(self):
-        # Always do executemany on INSERT with VALUES clause.
-        if (self.isinsert and self.compiled.statement.select is None and
-                self.parameters != [{}]):
-            # When _values() mixes SQL expressions with bound parameters,
-            # the VALUES template is intentionally not stored (the SQL
-            # keeps its pyformat placeholders for plain values while
-            # expressions are inline).  Stripping such a mixed template
-            # would lose the inline expressions.  Skip EXECUTEMANY and
-            # let the regular execute path handle the mixed statement.
-            if hasattr(
-                self.compiled, '_clickhouse_insert_values_template'
-            ):
-                self.execute_style = ExecuteStyle.EXECUTEMANY
+        if not self.isinsert or self.compiled.statement.select is not None:
+            return
+
+        if getattr(self.compiled, '_clickhouse_inline_insert_values', False):
+            # Native protocol batches send data separately from the VALUES
+            # clause. Keep inline expressions on the single execute path.
+            if self.executemany:
+                raise NotImplementedError(
+                    'Batch INSERT with inline SQL expressions is not '
+                    'supported by native/asynch drivers. Execute each row '
+                    'separately or pass plain values for all columns.'
+                )
+        elif self.parameters != [{}] and hasattr(
+            self.compiled, '_clickhouse_insert_values_template'
+        ):
+            self.execute_style = ExecuteStyle.EXECUTEMANY
 
 
 class ClickHouseNativeSQLCompiler(ClickHouseSQLCompiler):
@@ -57,15 +60,8 @@ class ClickHouseNativeSQLCompiler(ClickHouseSQLCompiler):
                     '', values_template
                 ).strip('(), \t')
             ):
-                # VALUES template contains inline SQL expressions mixed
-                # with bound parameters (e.g. (now(), %(y)s)).  Do NOT
-                # store the template — if _executemany_async strips it,
-                # the inline expressions are lost while column names
-                # remain, causing asynch to raise KeyError on rebuild.
-                # The template attribute is left unset intentionally;
-                # pre_exec won't trigger EXECUTEMANY for this case,
-                # and the regular execute path handles the mixed SQL.
-                pass
+                # Stripping this template would lose the inline expressions.
+                self._clickhouse_inline_insert_values = True
             else:
                 # Pure-pyformat template or no template at all.
                 # Store so asynch can strip and rebuild from params.

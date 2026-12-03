@@ -1,4 +1,6 @@
-from sqlalchemy import Column, MetaData, func, select, text
+from sqlalchemy import (
+    Column, MetaData, bindparam, func, literal_column, select, text,
+)
 
 from clickhouse_sqlalchemy import engines, types, Table
 from asynch.errors import TypeMismatchError
@@ -74,6 +76,28 @@ class NativeInsertTestCase(AsynchSessionTestCase):
                 ])
             finally:
                 await connection.run_sync(table.drop)
+
+    async def test_core_insert_with_inline_expression_and_bound_value(self):
+        metadata = self.metadata()
+        table = Table(
+            'test_mixed_insert', metadata,
+            Column('x', types.UInt32),
+            Column('y', types.UInt32),
+            engines.Memory(),
+        )
+        await self.run_sync(metadata.create_all)
+        statement = table.insert().values(
+            x=literal_column('toUInt32(42)'), y=bindparam('y')
+        )
+
+        await self.session.execute(statement, {'y': 1})
+        with self.assertRaisesRegex(
+            NotImplementedError, 'Batch INSERT with inline SQL expressions'
+        ):
+            await self.session.execute(statement, [{'y': 2}, {'y': 3}])
+
+        result = await self.session.execute(select(table.c.x, table.c.y))
+        self.assertEqual(result.all(), [(42, 1)])
 
     async def test_types_check(self):
         metadata = self.metadata()
