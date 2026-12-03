@@ -2,6 +2,7 @@ import ast
 from contextlib import contextmanager
 
 from sqlalchemy import Column, func, inspect, literal, select, text
+from sqlalchemy.orm import Session, registry
 
 from clickhouse_sqlalchemy import Table, engines, types
 from tests.testcase import BaseTestCase
@@ -193,6 +194,83 @@ class NestedTypeTestCase(BaseTestCase):
         self.assertEqual(reflected['members.name'].item_type, types.String)
         self.assertIsInstance(reflected['members.age'], types.Array)
         self.assertEqual(reflected['members.age'].item_type, types.UInt8)
+
+    def test_reflected_flattened_columns_can_be_inserted(self):
+        table = self._nested_table()
+        table.append_column(Column('members_name', types.String))
+        with self._nested_connection(1) as connection:
+            table.drop(bind=connection, if_exists=True)
+            table.create(bind=connection)
+            try:
+                reflected = Table(
+                    table.name, self.metadata(), autoload_with=connection
+                )
+                row = {
+                    'id': 1, 'members.name': ['Alice'], 'members.age': [34],
+                    'members_name': 'group',
+                }
+                connection.execute(reflected.insert(), row)
+                connection.execute(reflected.insert(), [
+                    dict(row, id=2), dict(row, id=3),
+                ])
+                result = connection.execute(select(
+                    reflected.c.id, reflected.c['members.name'],
+                    reflected.c.members_name,
+                ).order_by(reflected.c.id)).all()
+            finally:
+                table.drop(bind=connection)
+        self.assertEqual(
+            [(i, ast.literal_eval(names) if isinstance(names, str) else names,
+              group) for i, names, group in result],
+            [(i, ['Alice'], 'group') for i in (1, 2, 3)],
+        )
+
+    def test_flatten_nested_insert_preserves_core_result_parameters(self):
+        table = Table(
+            'test_nested_core_result', self.metadata(),
+            Column('some id', types.UInt32, primary_key=True,
+                   default=text('38')),
+            Column('members', types.Nested(Column('name', types.String))),
+            engines.Memory(),
+        )
+        row = {'some id': 37, 'members': {'name': ['Alice']}}
+        with self._nested_connection(1) as connection:
+            table.drop(bind=connection, if_exists=True)
+            table.create(bind=connection)
+            try:
+                result = connection.execute(table.insert(), row)
+                self.assertEqual(result.inserted_primary_key_rows, [(37,)])
+                expected = [row] if result.context.executemany else row
+                self.assertEqual(result.last_inserted_params(), expected)
+
+                result = connection.execute(table.insert(), {
+                    'members': row['members'],
+                })
+                self.assertEqual(result.inserted_primary_key_rows, [(38,)])
+            finally:
+                table.drop(bind=connection)
+
+    def test_orm_insert_can_omit_nested_column(self):
+        mapper = registry()
+
+        class Family:
+            pass
+
+        table = self._nested_table()
+        mapper.map_imperatively(Family, table, primary_key=[table.c.id])
+        with self._nested_connection(1) as connection:
+            table.drop(bind=connection, if_exists=True)
+            table.create(bind=connection)
+            try:
+                with Session(connection) as session:
+                    session.add(Family(id=1))
+                    session.flush()
+                result = connection.execute(select(
+                    table.c.id, func.length(table.c.members.name_)
+                )).one()
+            finally:
+                table.drop(bind=connection)
+        self.assertEqual(result, (1, 0))
 
     def test_flatten_nested_tuple_children_round_trip(self):
         table = Table(

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, func, text
+from sqlalchemy import Column, MetaData, func, select, text
 
 from clickhouse_sqlalchemy import engines, types, Table
 from asynch.errors import TypeMismatchError
@@ -34,6 +34,46 @@ class NativeInsertTestCase(AsynchSessionTestCase):
             text('INSERT INTO test SELECT * FROM system.numbers LIMIT 5')
         )
         self.assertEqual(rv.rowcount, -1)
+
+    async def test_core_nested_mapping_and_reflected_columns_round_trip(self):
+        table = Table(
+            'test_async_nested', self.metadata(),
+            Column('id', types.UInt32),
+            Column('members', types.Nested(Column('name', types.String))),
+            Column('members_name', types.String),
+            engines.Memory(),
+        )
+        async with self.session.bind.begin() as connection:
+            await connection.execution_options(settings={
+                **connection.sync_connection.get_execution_options().get(
+                    'settings', {}
+                ),
+                'flatten_nested': 1,
+            })
+            await connection.run_sync(table.create)
+            try:
+                await connection.execute(table.insert(), {
+                    'id': 1, 'members': {'name': ['Alice']},
+                    'members_name': 'first',
+                })
+                reflected = await connection.run_sync(lambda sync: Table(
+                    table.name, MetaData(), autoload_with=sync,
+                ))
+                await connection.execute(reflected.insert(), [
+                    {'id': 2, 'members.name': ['Bob'],
+                     'members_name': 'second'},
+                    {'id': 3, 'members.name': [], 'members_name': 'third'},
+                ])
+                result = await connection.execute(select(
+                    reflected.c.id, reflected.c['members.name'],
+                    reflected.c.members_name,
+                ).order_by(reflected.c.id))
+                self.assertEqual(result.all(), [
+                    (1, ['Alice'], 'first'), (2, ['Bob'], 'second'),
+                    (3, [], 'third'),
+                ])
+            finally:
+                await connection.run_sync(table.drop)
 
     async def test_types_check(self):
         metadata = self.metadata()

@@ -10,6 +10,7 @@ from sqlalchemy.sql import type_api
 from sqlalchemy.sql.ddl import CreateTable
 
 from clickhouse_sqlalchemy import Table, engines, types
+from clickhouse_sqlalchemy.drivers.asynch.base import ClickHouseDialect_asynch
 from clickhouse_sqlalchemy.drivers.base import ClickHouseDialect, \
     ClickHouseExecutionContextBase
 from clickhouse_sqlalchemy.drivers.http import connector
@@ -360,7 +361,7 @@ class FlattenedNestedInsertExecutionTestCase(TestCase):
         )
 
     def _execute_with_http_cursor_patch(
-        self, cursor_method, rows, insert_stmt=None
+        self, cursor_method, rows, insert_stmt=None, **execution_options
     ):
         mocked = MagicMock(side_effect=self.StopExecution)
 
@@ -380,7 +381,9 @@ class FlattenedNestedInsertExecutionTestCase(TestCase):
             )
             with self.assertRaises(self.StopExecution):
                 with engine.connect() as connection:
-                    connection.execute(statement, rows)
+                    connection.execution_options(**execution_options).execute(
+                        statement, rows
+                    )
 
         operation, parameters = mocked.call_args.args[:2]
         return operation, parameters
@@ -410,6 +413,21 @@ class FlattenedNestedInsertExecutionTestCase(TestCase):
 
         operation, parameters = mocked.call_args.args[:2]
         return operation, parameters
+
+    def test_flatten_nested_insert_preserves_schema_translation(self):
+        for schema in ('logical', None):
+            table = Table(
+                'family', MetaData(),
+                Column('members', types.Nested(Column('age', types.UInt8))),
+                engines.Memory(), schema=schema,
+            )
+            with self.subTest(schema=schema):
+                statement, _ = self._execute_with_http_cursor_patch(
+                    'execute', {'members': {'age': [34]}},
+                    insert_stmt=table.insert(),
+                    schema_translate_map={schema: 'tenant'},
+                )
+                self.assertIn('INSERT INTO tenant.family ', statement)
 
     def test_flatten_nested_insert_preserves_escaped_bind_names(self):
         table = Table(
@@ -481,6 +499,37 @@ class FlattenedNestedInsertExecutionTestCase(TestCase):
             )
         scalar.assert_not_called()
         self.assertEqual(parameters, {'id': 7, 'members.age': [34]})
+
+    def test_flatten_nested_rejects_nested_children(self):
+        table = Table(
+            'recursive_family', MetaData(),
+            Column('members', types.Nested(
+                Column('age', types.UInt8),
+                Column('pets', types.Nested(Column('name', types.String))),
+            )),
+            engines.Memory(),
+        )
+        row = {'members': {'age': [34], 'pets': {'name': ['cat']}}}
+        for execute, cursor_method in (
+            (self._execute_with_http_cursor_patch, 'execute'),
+            (self._execute_with_native_cursor_patch, 'executemany'),
+        ):
+            with self.subTest(execute=execute.__name__):
+                with self.assertRaisesRegex(
+                    NotImplementedError, r'Nested child.*members\.pets'
+                ):
+                    execute(cursor_method, row, insert_stmt=table.insert())
+
+    def test_flatten_nested_rejects_non_array_and_unequal_children(self):
+        for members, error, message in (
+            ({'name': 'Amy', 'age': [29]}, TypeError, r'members\.name.*array'),
+            ({'name': ['Amy'], 'age': []}, ValueError, r'members.*same length'),
+        ):
+            with self.subTest(members=members):
+                with self.assertRaisesRegex(error, message):
+                    self._execute_with_http_cursor_patch(
+                        'execute', {'id': 1, 'members': members}
+                    )
 
     def test_flatten_nested_one_level_batch_insert_mapping_execution(self):
         rows = [
@@ -1836,6 +1885,25 @@ class RememberFlattenNestedSettingMultilineTestCase(TestCase):
         # Use a real object so WeakKeyDictionary can store it.
         cursor._connection = MagicMock()
         return cursor
+
+    def test_failed_native_set_does_not_change_remembered_setting(self):
+        for dialect in (ClickHouseDialect_native(), ClickHouseDialect_asynch()):
+            with self.subTest(driver=dialect.driver):
+                cursor = self._make_mock_cursor()
+                dialect.do_execute(cursor, 'SET flatten_nested = 1', {})
+                cursor.execute.side_effect = RuntimeError('SET failed')
+                with self.assertRaisesRegex(RuntimeError, 'SET failed'):
+                    dialect.do_execute(cursor, 'SET flatten_nested = 0', {})
+                self.assertEqual(
+                    dialect._get_remembered_flatten_nested_setting(cursor), '1'
+                )
+
+    def test_http_set_is_not_tracked_as_a_session_setting(self):
+        cursor = self._make_mock_cursor()
+        self.dialect.do_execute(cursor, 'SET flatten_nested = 0', {})
+        self.assertIsNone(
+            self.dialect._get_remembered_flatten_nested_setting(cursor)
+        )
 
     def test_single_line_set_remembered(self):
         cursor = self._make_mock_cursor()

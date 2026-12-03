@@ -12,6 +12,15 @@ from ... import types
 
 
 class ClickHouseSQLCompiler(compiler.SQLCompiler):
+    # Pyformat supports dots in mapping keys. Preserve reflected Nested
+    # subcolumn names and keep 'parent.child' distinct from 'parent_child'.
+    bindname_escape_characters = {
+        char: replacement
+        for char, replacement in
+        compiler.SQLCompiler.bindname_escape_characters.items()
+        if char != '.'
+    }
+
     def visit_mod_binary(self, binary, operator, **kw):
         return self.process(binary.left, **kw) + ' %% ' + \
             self.process(binary.right, **kw)

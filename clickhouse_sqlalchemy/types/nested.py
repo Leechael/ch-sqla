@@ -12,6 +12,7 @@ from .common import Array
 
 class Nested(types.TypeEngine):
     __visit_name__ = 'nested'
+    should_evaluate_none = True
 
     def __init__(self, *columns):
         if not columns:

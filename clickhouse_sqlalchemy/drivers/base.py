@@ -664,11 +664,12 @@ class ClickHouseDialect(default.DefaultDialect):
         cursor.executemany(statement, parameters, context=context)
 
     def do_execute(self, cursor, statement, parameters, context=None):
-        self._remember_flatten_nested_setting(statement, cursor)
         statement, parameters = self._prepare_flattened_nested_insert(
             statement, parameters, context, cursor
         )
         cursor.execute(statement, parameters, context=context)
+        if self.driver != 'http':
+            self._remember_flatten_nested_setting(statement, cursor)
 
     def _prepare_flattened_nested_insert(
         self, statement, parameters, context=None, cursor=None
@@ -754,10 +755,13 @@ class ClickHouseDialect(default.DefaultDialect):
                 )
                 row[bind_name] = processor(value) if processor else value
 
+        schema_translate_map = context.execution_options.get(
+            'schema_translate_map'
+        )
         statement = self._render_flattened_nested_insert(
             table, expanded[0], insert_stmt,
             include_values_template=self.renders_insert_values_template,
-            bind_names=bind_names,
+            bind_names=bind_names, schema_translate_map=schema_translate_map,
         )
         driver_rows = expanded
         if not self.renders_insert_values_template:
@@ -772,15 +776,6 @@ class ClickHouseDialect(default.DefaultDialect):
                 for row in expanded
             ]
         parameters = driver_rows if is_many else driver_rows[0]
-
-        try:
-            context.parameters = parameters
-        except AttributeError:
-            pass
-        try:
-            context.compiled_parameters = expanded
-        except AttributeError:
-            pass
 
         return statement, parameters
 
@@ -1010,6 +1005,14 @@ class ClickHouseDialect(default.DefaultDialect):
             if bind_name not in expanded:
                 continue
 
+            for child in column.type.columns:
+                if isinstance(child.type, types.Nested):
+                    raise NotImplementedError(
+                        "Nested child '%s.%s' is not supported for inserts; "
+                        "only one-level Nested columns can be inserted."
+                        % (column.name, child.name)
+                    )
+
             nested_value = expanded[bind_name]
             if isinstance(nested_value, (list, tuple)):
                 raise NotImplementedError(
@@ -1051,15 +1054,28 @@ class ClickHouseDialect(default.DefaultDialect):
                         sorted(provided_names),
                     )
                 )
+            lengths = set()
             for child in column.type.columns:
-                expanded['%s.%s' % (column.name, child.name)] = (
-                    nested_value[child.name]
+                name = '%s.%s' % (column.name, child.name)
+                values = nested_value[child.name]
+                if not isinstance(values, (list, tuple)):
+                    raise TypeError(
+                        "Nested child '%s' expects an array (list or tuple)"
+                        % name
+                    )
+                lengths.add(len(values))
+                expanded[name] = values
+            if len(lengths) > 1:
+                raise ValueError(
+                    "Nested column '%s' requires child arrays of the same "
+                    "length" % column.name
                 )
 
         return expanded, changed
 
     def _render_flattened_nested_insert(
-        self, table, row, insert_stmt, include_values_template, bind_names=None
+        self, table, row, insert_stmt, include_values_template,
+        bind_names=None, schema_translate_map=None,
     ):
         """Build the INSERT text with dotted Nested column names.
 
@@ -1067,7 +1083,10 @@ class ClickHouseDialect(default.DefaultDialect):
         using the first row to render the structured INSERT column list.
         Future ClickHouse-specific INSERT modifiers must be forwarded here.
         """
-        preparer = self.identifier_preparer
+        compiler = self.statement_compiler(
+            self, insert_stmt, schema_translate_map=schema_translate_map
+        )
+        preparer = compiler.preparer
         columns = []
         binds = []
         bind_names = bind_names or {}
@@ -1097,7 +1116,7 @@ class ClickHouseDialect(default.DefaultDialect):
                 columns.append(preparer.format_column(column))
                 binds.append('%%(%s)s' % bind_name)
 
-        cte_prefix, hint_prefix = self._render_insert_prefixes(insert_stmt)
+        cte_prefix, hint_prefix = self._render_insert_prefixes(compiler)
         text = '%sINSERT%s INTO %s (%s) VALUES' % (
             cte_prefix,
             hint_prefix,
@@ -1105,17 +1124,20 @@ class ClickHouseDialect(default.DefaultDialect):
         )
         if include_values_template:
             text += ' (%s)' % ', '.join(binds)
+        if schema_translate_map:
+            text = preparer._render_schema_translates(
+                text, schema_translate_map
+            )
         return text
 
-    def _render_insert_prefixes(self, insert_stmt):
+    def _render_insert_prefixes(self, compiler):
         """Render INSERT statement prefixes (CTE WITH clause, hints).
 
         Returns ``(cte_prefix, hint_prefix)`` where *cte_prefix* is the
         ``WITH ...`` clause (with trailing space) and *hint_prefix* is the
         space-separated ``prefix_with()`` hints.
         """
-        compiler = self.statement_compiler(self, insert_stmt)
-
+        insert_stmt = compiler.statement
         cte_prefix = ''
         ctes = compiler.ctes
         if ctes:
