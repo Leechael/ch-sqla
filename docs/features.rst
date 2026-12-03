@@ -676,6 +676,13 @@ Simple batch INSERT:
         # Emits single INSERT statement.
         session.execute(table.insert(), rates)
 
+For column-oriented payloads and reflected subcolumns, see
+:ref:`nested-columns`.
+
+The native and asynch drivers do not support batching mappings for an
+``INSERT`` that also uses inline SQL expressions in ``.values()``. Execute
+one mapping at a time, or pass plain values for every column in the batch.
+
 INSERT FROM SELECT statement:
 
     .. code-block:: python
