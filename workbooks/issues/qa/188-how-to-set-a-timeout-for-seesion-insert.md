@@ -1,4 +1,4 @@
-# Issue #188 how to set a timeout for seesion insert
+# Issue #188 how to set a timeout for session insert
 
 - Upstream: https://github.com/xzkostyan/clickhouse-sqlalchemy/issues/188
 - Category: 问答
@@ -16,7 +16,19 @@ session insert timeout 是连接/driver 参数用法问题。
 RequestsTransport/native/asynch 都有不同 timeout/settings 路径。
 
 ## 建议动作
-回复具体 driver 的 timeout/connect_args 设置；补 docs。
+HTTP 的请求超时用 URL 中的 `timeout` 或 `connect_args={'timeout': ...}`。
+Native/asynch 用各自 DSN 的 `connect_timeout`（建连）和
+`send_receive_timeout`（收发）；native 不会把 `connect_args` 里的这些值传给驱动。
 
 ## Issue 摘要
-```python from clickhouse_sqlalchemy import make_session from sqlalchemy import create_engine from sqlalchemy.pool import NullPool engine = create_engine(uri, echo=False, poolclass=NullPool) session = make_session(engine) ``` i want to know, whether clickhouse-sqlalchemy package supports sql cmd execute timeout configuration? and how to config sql insert timeout in create_engine method? now i meet situation in this i...
+```python
+from sqlalchemy import create_engine
+from sqlalchemy.pool import NullPool
+
+from clickhouse_sqlalchemy import make_session
+
+engine = create_engine(uri, echo=False, poolclass=NullPool)
+session = make_session(engine)
+```
+
+The reporter asks how to configure statement and INSERT timeouts when creating the engine.

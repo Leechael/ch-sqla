@@ -13,7 +13,7 @@
 ClickHouse Integration table engines 支持缺口。
 
 ## 本地 fork 现状
-engines 包主要覆盖 MergeTree/Distributed/Kafka/Buffer 等，需比对 integration engines。
+engines 包覆盖 MergeTree、Distributed、Buffer 等；尚无 Kafka 引擎。
 
 ## 建议动作
 按 ClickHouse engine 清单补缺失引擎。

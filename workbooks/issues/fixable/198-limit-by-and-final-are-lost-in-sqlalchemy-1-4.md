@@ -19,4 +19,4 @@ limit_by/final 状态存在自定义 Select/Query 类。
 在 SQLAlchemy 2 复现新版 select 链式调用，必要时修 generative 拷贝。
 
 ## Issue 摘要
-First of all, thanks for the library! It is really helpful and easy to use! **Describe the bug** When using `.limit_by(...)` with SQLAclhemy 1.4, it is lost in the final SQL query. **To Reproduce** ```python from clickhouse_sqlalchemy import engines, types, get_declarative_base, make_session from sqlalchemy import create_engine, MetaData, Column, String, Table from sqlalchemy import Column, PrimaryKeyConstraint url =...
+The reporter's SQLAlchemy 1.4 example calls `.limit_by(...)`, but the generated SQL omits the clause. See the upstream issue for the full reproducer.

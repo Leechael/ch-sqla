@@ -13,7 +13,7 @@
 ch_settings 文档说明请求。
 
 ## 本地 fork 现状
-docs/features.rst 已有 settings 段落，connection 文档也提到参数。
+`docs/features.rst` 的 `settings` 段落面向 native/asynch；HTTP 使用 `ch_settings`，连接文档尚未单独说明该参数。
 
 ## 建议动作
 更新文档入口，明确 ch_settings/connect_args/execution_options 差异。

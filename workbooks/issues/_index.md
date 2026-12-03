@@ -101,7 +101,7 @@
 - #195 [Clickhouse alembic array nullable field](fixable/195-clickhouse-alembic-array-nullable-field.md) - 我们可以跟进修复 - medium
 - #190 [How to create AggregatingMergeTree table by materialized view from other tables?](qa/190-how-to-create-aggregatingmergetree-table-by-materialized-view-from-other.md) - 问答 - low
 - #189 [Nullable columns don't seem to work](fixable/189-nullable-columns-don-t-seem-to-work.md) - 我们可以跟进修复 - medium
-- #188 [how to set a timeout for seesion insert](qa/188-how-to-set-a-timeout-for-seesion-insert.md) - 问答 - low
+- #188 [how to set a timeout for session insert](qa/188-how-to-set-a-timeout-for-seesion-insert.md) - 问答 - low
 - #186 [session hangout without any error output](fixable/186-session-hangout-without-any-error-output.md) - 我们可以跟进修复 - medium
 - #157 [Nullable DateTime64(x) support](fixable/157-nullable-datetime64-x-support.md) - 我们可以跟进修复 - done-check
 - #150 [Array support](fixable/150-array-support.md) - 我们可以跟进修复 - done-check
