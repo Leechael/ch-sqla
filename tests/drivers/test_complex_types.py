@@ -2,7 +2,9 @@ import enum
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
-from sqlalchemy import Column, MetaData, create_engine, literal, select, text
+from sqlalchemy import (
+    Column, MetaData, cast, create_engine, literal, literal_column, select, text,
+)
 from sqlalchemy.engine import Connection
 from sqlalchemy.sql import type_api
 from sqlalchemy.sql.ddl import CreateTable
@@ -89,6 +91,32 @@ class ComplexTypeReflectionTestCase(TestCase):
         self.assertEqual(coltype.nested_types[0][1], types.String)
         self.assertEqual(coltype.nested_types[1][0], 'value')
         self.assertEqual(coltype.nested_types[1][1], types.Float32)
+
+    def test_complex_casts_keep_distinct_types_with_a_shared_cache(self):
+        engine = create_engine('clickhouse://localhost/default')
+        with patch.object(
+            ClickHouseDialect_http, '_get_server_version_info',
+            return_value=(24, 8, 1),
+        ), patch.object(
+            ClickHouseDialect_http, '_get_default_schema_name',
+            return_value='default',
+        ), patch.object(connector.Cursor, 'execute') as execute:
+            with engine.connect() as connection:
+                connection.execution_options(compiled_cache={})
+                for family in (
+                    'Tuple({} {})', 'Nested({} {})',
+                    'Map(String, Tuple({} {}))',
+                ):
+                    for name, member_type in (
+                        ('a', 'UInt8'), ('b', 'UInt8'), ('b', 'UInt32'),
+                    ):
+                        spec = family.format(name, member_type)
+                        with self.subTest(spec=spec):
+                            connection.execute(select(cast(
+                                literal_column('tuple(7)'),
+                                self._get_type(spec),
+                            )))
+                            self.assertIn(spec, execute.call_args.args[0])
 
     def test_reflect_datetime64_timezone_argument(self):
         coltype = self._get_type("DateTime64(3, 'America/New_York')")

@@ -42,11 +42,10 @@ class ScanTypeExpressionTestCase(TestCase):
             ["'", "'", "'", "'", "'", None]
         )
 
-    def test_backtick_ignores_doubled_escape(self):
-        # `a``b` is two backtick-quoted segments, not one with an escape.
+    def test_backtick_doubled_escape_keeps_quote_open(self):
         self.assertEqual(
             self._quotes('`a``b`'),
-            ['`', '`', None, '`', '`', None]
+            ['`', '`', '`', '`', '`', None]
         )
 
     def test_unclosed_quote(self):
@@ -298,6 +297,17 @@ class ParseNamedTypeArgumentTestCase(TestCase):
 
     def test_name_only_no_type(self):
         self.assertEqual(parse_named_type_argument('name'), (None, 'name'))
+
+    def test_unescapes_only_the_matching_identifier_delimiter(self):
+        for value, expected in (
+            ('`"tag"` String', '"tag"'),
+            ('`a``b` String', 'a`b'),
+            (r'"a\"b" String', 'a"b'),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    parse_named_type_argument(value), (expected, 'String')
+                )
 
     def test_empty_backtick_name(self):
         self.assertEqual(

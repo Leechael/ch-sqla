@@ -1,7 +1,9 @@
 from sqlalchemy import types
 from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.cache_key import NO_CACHE
 from sqlalchemy.sql.elements import Label, ColumnClause
 from sqlalchemy.sql.type_api import UserDefinedType
+from sqlalchemy.util import memoized_property
 
 from .common import Array
 
@@ -15,6 +17,16 @@ class Nested(types.TypeEngine):
         self.columns = columns
         self._columns_dict = {col.name: col for col in columns}
         super(Nested, self).__init__()
+
+    @memoized_property
+    def _static_cache_key(self):
+        fields = []
+        for column in self.columns:
+            type_key = column.type._static_cache_key
+            if type_key is NO_CACHE:
+                return NO_CACHE
+            fields.append((column.name, type_key))
+        return (type(self), tuple(fields))
 
     def adapt(self, cls, **kw):
         """Produce a new Nested type of class *cls* with the same children."""

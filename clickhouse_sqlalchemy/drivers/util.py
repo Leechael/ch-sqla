@@ -165,7 +165,6 @@ def _scan_type_expression(value):
                 escaped = True
             elif (
                 ch == quote
-                and quote in ("'", '"')
                 and i + 1 < len(value)
                 and value[i + 1] == quote
             ):
@@ -259,7 +258,7 @@ def parse_named_type_argument(argument):
 
     for i, ch, bracket_level, quote in _scan_type_expression(argument):
         if ch.isspace() and bracket_level == 0 and quote is None:
-            arg_name = argument[:i].strip().strip('`"')
+            arg_name = _unquote(argument[:i].strip(), '`"')
             type_spec = argument[i + 1:].strip()
             if arg_name and type_spec:
                 return arg_name, type_spec
@@ -287,8 +286,11 @@ def parse_string_literal(value):
         >>> parse_string_literal('`tz`')
         '`tz`'
     """
-    value = value.strip()
-    if len(value) < 2 or value[0] != value[-1] or value[0] not in "'\"":
+    return _unquote(value.strip(), "'\"")
+
+
+def _unquote(value, delimiters):
+    if len(value) < 2 or value[0] != value[-1] or value[0] not in delimiters:
         return value
 
     result = []
@@ -305,7 +307,6 @@ def parse_string_literal(value):
             escaped = True
         elif (
             ch == quote
-            and quote in ("'", '"')
             and i + 1 < len(inner)
             and inner[i + 1] == quote
         ):

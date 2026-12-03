@@ -31,6 +31,14 @@ class VisitTestCase(CompilationTestCase):
                 'Tuple(`select` String, value UInt32)',
                 'Tuple("select" String, value UInt32)',
             ),
+            (
+                'Tuple(`"tag"` String, `a``b` UInt32)',
+                'Tuple("""tag""" String, "a`b" UInt32)',
+            ),
+            (
+                'Nested(`"tag"` String)',
+                'Nested("""tag""" String)',
+            ),
         )
         for spec, expected in cases:
             with self.subTest(spec=spec):

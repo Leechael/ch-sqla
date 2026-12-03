@@ -1,8 +1,10 @@
 from typing import Type, Union
 
 from sqlalchemy import types
+from sqlalchemy.sql.cache_key import NO_CACHE
 from sqlalchemy.sql.functions import Function
 from sqlalchemy.sql.type_api import to_instance
+from sqlalchemy.util import memoized_property
 
 
 class ClickHouseTypeEngine(types.TypeEngine):
@@ -298,6 +300,19 @@ class Tuple(ClickHouseTypeEngine):
     def __init__(self, *nested_types):
         self.nested_types = nested_types
         super(Tuple, self).__init__()
+
+    @memoized_property
+    def _static_cache_key(self):
+        fields = []
+        for field in self.nested_types:
+            name, field_type = field if isinstance(field, tuple) else (
+                None, field
+            )
+            type_key = to_instance(field_type)._static_cache_key
+            if type_key is NO_CACHE:
+                return NO_CACHE
+            fields.append((name, type_key))
+        return (type(self), tuple(fields))
 
 
 class Map(ClickHouseTypeEngine):
