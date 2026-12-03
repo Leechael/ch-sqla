@@ -1,3 +1,5 @@
+from collections.abc import Mapping
+
 from sqlalchemy import types
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.cache_key import NO_CACHE
@@ -27,6 +29,28 @@ class Nested(types.TypeEngine):
                 return NO_CACHE
             fields.append((column.name, type_key))
         return (type(self), tuple(fields))
+
+    def bind_processor(self, dialect):
+        if dialect.driver != 'http':
+            return None
+        processors = {
+            column.name: processor for column in self.columns
+            if (processor := Array(column.type).bind_processor(dialect))
+            is not None
+        }
+        if not processors:
+            return None
+
+        def process(value):
+            if not isinstance(value, Mapping):
+                return value
+            result = dict(value)
+            for name, processor in processors.items():
+                if name in result:
+                    result[name] = processor(result[name])
+            return result
+
+        return process
 
     def adapt(self, cls, **kw):
         """Produce a new Nested type of class *cls* with the same children."""

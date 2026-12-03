@@ -68,6 +68,18 @@ class VisitTestCase(CompilationTestCase):
             "Enum8(' \\' t = ' = 1, 'test' = 2)"
         )
 
+    def test_tuple_literals_preserve_tuple_arity(self):
+        for value, expected in (
+            ((), 'tuple()'),
+            ((1,), 'tuple(1)'),
+            ([(1,), (2,)], '[tuple(1), tuple(2)]'),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    self.compile(select(literal(value)), literal_binds=True),
+                    'SELECT ' + expected + ' AS anon_1'
+                )
+
     def test_do_not_allow_execution(self):
         with self.assertRaises(TypeError):
             self.session.execute('SHOW TABLES')

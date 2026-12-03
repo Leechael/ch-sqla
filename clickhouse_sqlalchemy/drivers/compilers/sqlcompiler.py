@@ -482,7 +482,7 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
             )
         elif isinstance(value, tuple):
             return (
-                '(' +
+                'tuple(' +
                 ', '.join(self.render_literal_value(
                         x, type_api._resolve_value_to_type(x)
                     ) for x in value) +

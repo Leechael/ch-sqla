@@ -3,6 +3,8 @@ from decimal import Decimal
 import enum
 import uuid
 
+from ...types.common import _TupleValue
+
 
 class Escaper(object):
 
@@ -66,6 +68,10 @@ class Escaper(object):
             return self.escape_decimal(item)
         elif isinstance(item, str):
             return self.escape_string(item)
+        elif isinstance(item, _TupleValue):
+            return 'tuple(%s)' % ', '.join(
+                str(self.escape_item(x)) for x in item
+            )
         elif isinstance(item, (list, tuple)):
             return "[" + ", ".join(
                 [str(self.escape_item(x)) for x in item]

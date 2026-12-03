@@ -55,6 +55,20 @@ class Array(ClickHouseTypeEngine):
     def python_type(self):
         return list
 
+    def bind_processor(self, dialect):
+        if dialect.driver != 'http':
+            return None
+        item_processor = self.item_type_impl._cached_bind_processor(dialect)
+        if item_processor is None:
+            return None
+
+        def process(value):
+            if isinstance(value, (list, tuple)):
+                return [item_processor(item) for item in value]
+            return value
+
+        return process
+
     def literal_processor(self, dialect):
         item_processor = self.item_type_impl.literal_processor(dialect)
 
@@ -294,6 +308,10 @@ class Null(ClickHouseTypeEngine):
     __visit_name__ = 'null'
 
 
+class _TupleValue(tuple):
+    """Distinguish typed Tuples from plain Python tuples used as arrays."""
+
+
 class Tuple(ClickHouseTypeEngine):
     __visit_name__ = 'tuple'
 
@@ -313,6 +331,17 @@ class Tuple(ClickHouseTypeEngine):
                 return NO_CACHE
             fields.append((name, type_key))
         return (type(self), tuple(fields))
+
+    def bind_processor(self, dialect):
+        if dialect.driver != 'http':
+            return None
+
+        def process(value):
+            if isinstance(value, (tuple, list)):
+                return _TupleValue(value)
+            return value
+
+        return process
 
 
 class Map(ClickHouseTypeEngine):

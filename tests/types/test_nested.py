@@ -1,7 +1,7 @@
 import ast
 from contextlib import contextmanager
 
-from sqlalchemy import Column, inspect, literal, select, text
+from sqlalchemy import Column, func, inspect, literal, select, text
 
 from clickhouse_sqlalchemy import Table, engines, types
 from tests.testcase import BaseTestCase
@@ -193,6 +193,29 @@ class NestedTypeTestCase(BaseTestCase):
         self.assertEqual(reflected['members.name'].item_type, types.String)
         self.assertIsInstance(reflected['members.age'], types.Array)
         self.assertEqual(reflected['members.age'].item_type, types.UInt8)
+
+    def test_flatten_nested_tuple_children_round_trip(self):
+        table = Table(
+            'test_nested_tuple_child', self.metadata(),
+            Column('n', types.Nested(Column('pair', types.Tuple(
+                types.UInt8, types.String,
+            )))),
+            engines.Memory(),
+        )
+        with self._nested_connection(1) as connection:
+            table.drop(bind=connection, if_exists=True)
+            table.create(bind=connection)
+            try:
+                row = {'n': {'pair': [(1, 'one'), (2, 'two')]}}
+                connection.execute(table.insert(), row)
+                pairs = table.c.n.pair
+                result = connection.execute(select(
+                    func.tupleElement(func.arrayElement(pairs, 1), 1),
+                    func.tupleElement(func.arrayElement(pairs, 2), 2),
+                )).one()
+            finally:
+                table.drop(bind=connection)
+        self.assertEqual(result, (1, 'two'))
 
     def test_probe_unflattened_nested_describe_shape(self):
         if self.server_version < (24, 6, 0):
