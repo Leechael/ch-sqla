@@ -99,6 +99,50 @@ class NativeInsertTestCase(AsynchSessionTestCase):
         result = await self.session.execute(select(table.c.x, table.c.y))
         self.assertEqual(result.all(), [(42, 1)])
 
+    async def test_core_insert_with_inline_only_values(self):
+        metadata = self.metadata()
+        table = Table(
+            'test_inline_only_insert', metadata,
+            Column('x', types.UInt32),
+            engines.Memory(),
+        )
+        await self.run_sync(metadata.drop_all)
+        await self.run_sync(metadata.create_all)
+        try:
+            statement = table.insert().values(
+                x=literal_column('toUInt32(42)')
+            )
+            await self.session.execute(statement)
+            with self.assertRaisesRegex(
+                NotImplementedError, 'Batch INSERT with inline SQL expressions'
+            ):
+                await self.session.execute(statement, [{}, {}])
+
+            result = await self.session.execute(select(table.c.x))
+            self.assertEqual(result.all(), [(42,)])
+        finally:
+            await self.run_sync(metadata.drop_all)
+
+    async def test_core_insert_with_multi_values(self):
+        metadata = self.metadata()
+        table = Table(
+            'test_multi_values_insert', metadata,
+            Column('x', types.UInt32),
+            engines.Memory(),
+        )
+        await self.run_sync(metadata.drop_all)
+        await self.run_sync(metadata.create_all)
+        try:
+            statement = table.insert().values([{'x': 1}, {'x': 2}])
+            await self.session.execute(statement)
+
+            result = await self.session.execute(
+                select(table.c.x).order_by(table.c.x)
+            )
+            self.assertEqual(result.all(), [(1,), (2,)])
+        finally:
+            await self.run_sync(metadata.drop_all)
+
     async def test_types_check(self):
         metadata = self.metadata()
         table = Table(

@@ -37,8 +37,8 @@ class ClickHouseExecutionContext(ClickHouseExecutionContextBase):
                     'supported by native/asynch drivers. Execute each row '
                     'separately or pass plain values for all columns.'
                 )
-        elif self.parameters != [{}] and hasattr(
-            self.compiled, '_clickhouse_insert_values_template'
+        elif self.parameters != [{}] and getattr(
+            self.compiled, '_clickhouse_insert_values_template', None
         ):
             self.execute_style = ExecuteStyle.EXECUTEMANY
 
@@ -52,18 +52,21 @@ class ClickHouseNativeSQLCompiler(ClickHouseSQLCompiler):
         if kw.get('literal_binds'):
             return rv
 
+        if insert_stmt._multi_values:
+            return rv
+
         if insert_stmt._values:
             values_template = get_pyformat_insert_values_template(rv)
             if (
-                values_template
-                and _pyformat_placeholder_re.sub(
+                values_template is None
+                or _pyformat_placeholder_re.sub(
                     '', values_template
-                ).strip('(), \t')
+                ).strip('(), \t\r\n')
             ):
                 # Stripping this template would lose the inline expressions.
                 self._clickhouse_inline_insert_values = True
             else:
-                # Pure-pyformat template or no template at all.
+                # Pure-pyformat template.
                 # Store so asynch can strip and rebuild from params.
                 self._clickhouse_insert_values_template = values_template
             return rv

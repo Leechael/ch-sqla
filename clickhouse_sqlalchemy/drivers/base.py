@@ -143,7 +143,11 @@ class ClickHouseExecutionContextBase(default.DefaultExecutionContext):
                 return
 
             insert_stmt = compiled.statement
-            if insert_stmt.select is not None or insert_stmt._values:
+            if (
+                insert_stmt.select is not None
+                or insert_stmt._values
+                or getattr(insert_stmt, '_multi_values', None)
+            ):
                 return
 
             table = insert_stmt.table
@@ -692,7 +696,11 @@ class ClickHouseDialect(default.DefaultDialect):
                 return statement, parameters
 
             insert_stmt = context.compiled.statement
-            if insert_stmt.select is not None or insert_stmt._values:
+            if (
+                insert_stmt.select is not None
+                or insert_stmt._values
+                or getattr(insert_stmt, '_multi_values', None)
+            ):
                 return statement, parameters
 
             table = insert_stmt.table

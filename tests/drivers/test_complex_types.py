@@ -6,6 +6,7 @@ from sqlalchemy import (
     Column, MetaData, cast, create_engine, literal, literal_column, select, text,
 )
 from sqlalchemy.engine import Connection
+from sqlalchemy.engine.interfaces import ExecuteStyle
 from sqlalchemy.sql import type_api
 from sqlalchemy.sql.ddl import CreateTable
 
@@ -17,7 +18,13 @@ from clickhouse_sqlalchemy.drivers.http import connector
 from clickhouse_sqlalchemy.drivers.http.base import ClickHouseDialect_http
 from clickhouse_sqlalchemy.drivers.http.escaper import Escaper
 from clickhouse_sqlalchemy.drivers.native import connector as native_connector
-from clickhouse_sqlalchemy.drivers.native.base import ClickHouseDialect_native
+from clickhouse_sqlalchemy.drivers.compilers.sqlcompiler import (
+    ClickHouseSQLCompiler,
+)
+from clickhouse_sqlalchemy.drivers.native.base import (
+    ClickHouseDialect_native,
+    ClickHouseExecutionContext,
+)
 
 
 class ComplexTypeReflectionTestCase(TestCase):
@@ -2012,3 +2019,108 @@ class HttpComplexTypeBindProcessorTestCase(TestCase):
             types.Map(types.String, types.Tuple(types.Int32, types.Int32)),
         ):
             self.assertIsNone(coltype.bind_processor(native_dialect))
+
+
+class NativeMultiAndInlineInsertTestCase(TestCase):
+    def setUp(self):
+        self.dialect = ClickHouseDialect_native()
+        self.table = Table(
+            'test_native_insert',
+            MetaData(),
+            Column('x', types.UInt32),
+            Column('y', types.UInt32),
+            engines.Memory(),
+        )
+
+    def _make_context(self, compiled, parameters, executemany=False):
+        ctx = ClickHouseExecutionContext.__new__(ClickHouseExecutionContext)
+        ctx.isinsert = True
+        ctx.compiled = compiled
+        ctx.parameters = parameters
+        ctx.execute_style = (
+            ExecuteStyle.EXECUTEMANY if executemany else ExecuteStyle.EXECUTE
+        )
+        return ctx
+
+    def test_multi_values_keeps_execute_style_single(self):
+        stmt = self.table.insert().values([{'x': 1, 'y': 2}, {'x': 3, 'y': 4}])
+        compiled = stmt.compile(dialect=self.dialect)
+
+        self.assertFalse(
+            hasattr(compiled, '_clickhouse_insert_values_template')
+        )
+        ctx = self._make_context(compiled, [compiled.params])
+        ctx.pre_exec()
+        self.assertEqual(ctx.execute_style, ExecuteStyle.EXECUTE)
+
+    def test_pre_exec_ignores_none_insert_values_template(self):
+        stmt = self.table.insert().values(x=1, y=2)
+        compiled = stmt.compile(dialect=self.dialect)
+        compiled._clickhouse_insert_values_template = None
+
+        ctx = self._make_context(compiled, [compiled.params])
+        ctx.pre_exec()
+        self.assertEqual(ctx.execute_style, ExecuteStyle.EXECUTE)
+
+    def test_inline_only_values_sets_flag_and_rejects_batch(self):
+        stmt = self.table.insert().values(x=literal_column('toUInt32(42)'))
+        compiled = stmt.compile(dialect=self.dialect)
+
+        self.assertTrue(
+            getattr(compiled, '_clickhouse_inline_insert_values', False)
+        )
+        self.assertFalse(
+            hasattr(compiled, '_clickhouse_insert_values_template')
+        )
+
+        ctx = self._make_context(compiled, [{}], executemany=False)
+        ctx.pre_exec()
+        self.assertEqual(ctx.execute_style, ExecuteStyle.EXECUTE)
+
+        batch_ctx = self._make_context(compiled, [{}, {}], executemany=True)
+        with self.assertRaisesRegex(
+            NotImplementedError, 'Batch INSERT with inline SQL expressions'
+        ):
+            batch_ctx.pre_exec()
+
+    def test_multiline_pure_pyformat_values_not_misclassified_as_inline(self):
+        stmt = self.table.insert().values(x=1, y=2)
+        multiline_sql = (
+            'INSERT INTO test_native_insert (x, y) '
+            'VALUES (\n%(x)s,\n%(y)s\n)'
+        )
+        with patch.object(
+            ClickHouseSQLCompiler, 'visit_insert', return_value=multiline_sql
+        ):
+            compiled = stmt.compile(dialect=self.dialect)
+
+        self.assertFalse(
+            getattr(compiled, '_clickhouse_inline_insert_values', False)
+        )
+        self.assertEqual(
+            compiled._clickhouse_insert_values_template,
+            '(\n%(x)s,\n%(y)s\n)',
+        )
+
+    def test_multi_values_skips_flattened_nested_rewrite(self):
+        nested_table = Table(
+            'test_nested_multi_values',
+            MetaData(),
+            Column('id', types.UInt32),
+            Column('members', types.Nested(Column('name', types.String))),
+            engines.Memory(),
+        )
+        stmt = nested_table.insert().values([{'id': 1}, {'id': 2}])
+        compiled = stmt.compile(dialect=self.dialect)
+        ctx = self._make_context(compiled, [compiled.params])
+
+        validate = (
+            ClickHouseExecutionContextBase
+            ._validate_nested_insert_parameter_groups
+        )
+        validate(compiled, [{'id': 1}, {'id': 2}])
+        statement, params = self.dialect._prepare_flattened_nested_insert(
+            'INSERT ...', compiled.params, ctx
+        )
+        self.assertEqual(statement, 'INSERT ...')
+        self.assertEqual(params, compiled.params)
