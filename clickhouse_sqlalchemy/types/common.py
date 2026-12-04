@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from typing import Type, Union
 
 from sqlalchemy import types
@@ -88,6 +89,18 @@ class Nullable(ClickHouseTypeEngine):
     def __init__(self, nested_type):
         self.nested_type = to_instance(nested_type)
         super(Nullable, self).__init__()
+
+    def bind_processor(self, dialect):
+        if dialect.driver != 'http':
+            return None
+        inner = self.nested_type._cached_bind_processor(dialect)
+        if inner is None:
+            return None
+
+        def process(value):
+            return None if value is None else inner(value)
+
+        return process
 
 
 class UUID(String):
@@ -335,10 +348,22 @@ class Tuple(ClickHouseTypeEngine):
     def bind_processor(self, dialect):
         if dialect.driver != 'http':
             return None
+        item_processors = [
+            to_instance(
+                field[1] if isinstance(field, tuple) else field
+            )._cached_bind_processor(dialect)
+            for field in self.nested_types
+        ]
 
         def process(value):
             if isinstance(value, (tuple, list)):
-                return _TupleValue(value)
+                items = [
+                    proc(item) if proc is not None else item
+                    for item, proc in zip(value, item_processors)
+                ]
+                if len(value) > len(item_processors):
+                    items.extend(value[len(item_processors):])
+                return _TupleValue(items)
             return value
 
         return process
@@ -351,6 +376,28 @@ class Map(ClickHouseTypeEngine):
         self.key_type = key_type
         self.value_type = value_type
         super(Map, self).__init__()
+
+    def bind_processor(self, dialect):
+        if dialect.driver != 'http':
+            return None
+        key_proc = to_instance(self.key_type)._cached_bind_processor(dialect)
+        val_proc = to_instance(self.value_type)._cached_bind_processor(
+            dialect
+        )
+        if key_proc is None and val_proc is None:
+            return None
+
+        def process(value):
+            if isinstance(value, Mapping):
+                return {
+                    (key_proc(k) if key_proc else k): (
+                        val_proc(v) if val_proc else v
+                    )
+                    for k, v in value.items()
+                }
+            return value
+
+        return process
 
 
 class AggregateFunction(ClickHouseTypeEngine):

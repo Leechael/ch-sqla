@@ -15,6 +15,7 @@ from clickhouse_sqlalchemy.drivers.base import ClickHouseDialect, \
     ClickHouseExecutionContextBase
 from clickhouse_sqlalchemy.drivers.http import connector
 from clickhouse_sqlalchemy.drivers.http.base import ClickHouseDialect_http
+from clickhouse_sqlalchemy.drivers.http.escaper import Escaper
 from clickhouse_sqlalchemy.drivers.native import connector as native_connector
 from clickhouse_sqlalchemy.drivers.native.base import ClickHouseDialect_native
 
@@ -1934,3 +1935,80 @@ class RememberFlattenNestedSettingMultilineTestCase(TestCase):
             self.dialect._get_remembered_flatten_nested_setting(cursor),
             '0'
         )
+
+
+class HttpComplexTypeBindProcessorTestCase(TestCase):
+    def setUp(self):
+        self.dialect = ClickHouseDialect_http()
+        self.escaper = Escaper()
+
+    def _escape_bound(self, coltype, value):
+        proc = coltype.bind_processor(self.dialect)
+        if proc is not None:
+            value = proc(value)
+        return self.escaper.escape_item(value)
+
+    def test_nested_tuple(self):
+        coltype = types.Tuple(
+            types.Tuple(types.Int32, types.Int32), types.String
+        )
+        self.assertEqual(
+            self._escape_bound(coltype, ((1, 2), 'a')),
+            "tuple(tuple(1, 2), 'a')",
+        )
+
+    def test_named_nested_tuple(self):
+        coltype = types.Tuple(
+            ('inner', types.Tuple(types.Int32, types.Int32)),
+            ('label', types.String),
+        )
+        self.assertEqual(
+            self._escape_bound(coltype, ((1, 2), 'a')),
+            "tuple(tuple(1, 2), 'a')",
+        )
+
+    def test_tuple_with_array_of_tuple(self):
+        coltype = types.Tuple(
+            types.Array(types.Tuple(types.Int32, types.Int32)),
+            types.String,
+        )
+        self.assertEqual(
+            self._escape_bound(coltype, ([(1, 2)], 'a')),
+            "tuple([tuple(1, 2)], 'a')",
+        )
+
+    def test_tuple_preserves_extra_trailing_items(self):
+        coltype = types.Tuple(types.Tuple(types.Int32, types.Int32))
+        self.assertEqual(
+            self._escape_bound(coltype, ((1, 2), 'extra')),
+            "tuple(tuple(1, 2), 'extra')",
+        )
+
+    def test_nullable_tuple(self):
+        coltype = types.Nullable(types.Tuple(types.Int32, types.Int32))
+        self.assertEqual(
+            self._escape_bound(coltype, (1, 2)),
+            'tuple(1, 2)',
+        )
+        self.assertEqual(
+            self._escape_bound(coltype, None),
+            'NULL',
+        )
+
+    def test_map_with_tuple_value(self):
+        coltype = types.Map(
+            types.String, types.Tuple(types.Int32, types.Int32)
+        )
+        self.assertEqual(
+            self._escape_bound(coltype, {'k': (1, 2)}),
+            "{'k': tuple(1, 2)}",
+        )
+
+    def test_non_http_dialects_skip_bind_processors(self):
+        native_dialect = ClickHouseDialect_native()
+        for coltype in (
+            types.Tuple(types.Int32, types.Int32),
+            types.Nullable(types.Tuple(types.Int32, types.Int32)),
+            types.Map(types.String, types.Tuple(types.Int32, types.Int32)),
+        ):
+            self.assertIsNone(coltype.bind_processor(native_dialect))
