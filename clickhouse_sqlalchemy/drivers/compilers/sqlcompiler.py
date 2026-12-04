@@ -1,7 +1,9 @@
+import uuid
+
 from sqlalchemy import exc, literal_column
 from sqlalchemy.sql import compiler, elements, COLLECT_CARTESIAN_PRODUCTS, \
     WARN_LINTING, crud
-from sqlalchemy.sql import type_api
+from sqlalchemy.sql import sqltypes, type_api
 from sqlalchemy.util import inspect_getfullargspec
 
 import clickhouse_sqlalchemy.sql.functions  # noqa:F401
@@ -10,6 +12,15 @@ from ... import types
 
 
 class ClickHouseSQLCompiler(compiler.SQLCompiler):
+    # Pyformat supports dots in mapping keys. Preserve reflected Nested
+    # subcolumn names and keep 'parent.child' distinct from 'parent_child'.
+    bindname_escape_characters = {
+        char: replacement
+        for char, replacement in
+        compiler.SQLCompiler.bindname_escape_characters.items()
+        if char != '.'
+    }
+
     def visit_mod_binary(self, binary, operator, **kw):
         return self.process(binary.left, **kw) + ' %% ' + \
             self.process(binary.right, **kw)
@@ -460,6 +471,16 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
         return text
 
     def render_literal_value(self, value, type_):
+        if value is None:
+            return 'NULL'
+        if isinstance(value, uuid.UUID):
+            type_ = types.UUID()
+        elif isinstance(type_, sqltypes.NullType):
+            if isinstance(value, str):
+                type_ = sqltypes.String()
+            else:
+                type_ = type_api._resolve_value_to_type(value)
+
         if isinstance(value, list):
             return (
                 '[' +
@@ -467,6 +488,14 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
                         x, type_api._resolve_value_to_type(x)
                     ) for x in value) +
                 ']'
+            )
+        elif isinstance(value, tuple):
+            return (
+                'tuple(' +
+                ', '.join(self.render_literal_value(
+                        x, type_api._resolve_value_to_type(x)
+                    ) for x in value) +
+                ')'
             )
         else:
             return super(ClickHouseSQLCompiler, self).render_literal_value(

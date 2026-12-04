@@ -4,7 +4,10 @@ from sqlalchemy.sql.elements import TextClause
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
 from .connector import AsyncAdapt_asynch_dbapi
-from ..native.base import ClickHouseDialect_native, ClickHouseExecutionContext
+from ..native.base import (
+    ClickHouseDialect_native, ClickHouseExecutionContext,
+    ClickHouseNativeSQLCompiler,
+)
 
 # Export connector version
 VERSION = (0, 0, 1, None)
@@ -15,9 +18,14 @@ class ClickHouseAsynchExecutionContext(ClickHouseExecutionContext):
         return self.create_default_cursor()
 
 
+class ClickHouseAsynchSQLCompiler(ClickHouseNativeSQLCompiler):
+    pass
+
+
 class ClickHouseDialect_asynch(ClickHouseDialect_native):
     driver = 'asynch'
     execution_ctx_cls = ClickHouseAsynchExecutionContext
+    statement_compiler = ClickHouseAsynchSQLCompiler
 
     is_async = True
     supports_statement_cache = True
@@ -54,9 +62,19 @@ class ClickHouseDialect_asynch(ClickHouseDialect_native):
         return f(sql, kwargs)
 
     def do_execute(self, cursor, statement, parameters, context=None):
+        statement, parameters = self._prepare_flattened_nested_insert(
+            statement, parameters, context, cursor
+        )
         cursor.execute(statement, parameters, context)
+        self._remember_flatten_nested_setting(statement, cursor)
 
     def do_executemany(self, cursor, statement, parameters, context=None):
+        # Expand dict-style Nested payloads before the asynch driver sees
+        # them.  The VALUES template is stripped separately in the cursor
+        # wrapper because asynch builds value rows itself.
+        statement, parameters = self._prepare_flattened_nested_insert(
+            statement, parameters, context, cursor
+        )
         cursor.executemany(statement, parameters, context)
 
 

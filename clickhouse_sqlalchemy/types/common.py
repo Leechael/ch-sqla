@@ -1,8 +1,11 @@
+from collections.abc import Mapping
 from typing import Type, Union
 
 from sqlalchemy import types
+from sqlalchemy.sql.cache_key import NO_CACHE
 from sqlalchemy.sql.functions import Function
 from sqlalchemy.sql.type_api import to_instance
+from sqlalchemy.util import memoized_property
 
 
 class ClickHouseTypeEngine(types.TypeEngine):
@@ -53,6 +56,20 @@ class Array(ClickHouseTypeEngine):
     def python_type(self):
         return list
 
+    def bind_processor(self, dialect):
+        if dialect.driver != 'http':
+            return None
+        item_processor = self.item_type_impl._cached_bind_processor(dialect)
+        if item_processor is None:
+            return None
+
+        def process(value):
+            if isinstance(value, (list, tuple)):
+                return [item_processor(item) for item in value]
+            return value
+
+        return process
+
     def literal_processor(self, dialect):
         item_processor = self.item_type_impl.literal_processor(dialect)
 
@@ -73,9 +90,28 @@ class Nullable(ClickHouseTypeEngine):
         self.nested_type = to_instance(nested_type)
         super(Nullable, self).__init__()
 
+    def bind_processor(self, dialect):
+        if dialect.driver != 'http':
+            return None
+        inner = self.nested_type._cached_bind_processor(dialect)
+        if inner is None:
+            return None
+
+        def process(value):
+            return None if value is None else inner(value)
+
+        return process
+
 
 class UUID(String):
     __visit_name__ = 'uuid'
+
+    def literal_processor(self, dialect):
+        string_processor = types.String().literal_processor(dialect)
+
+        def process(value):
+            return string_processor(str(value))
+        return process
 
 
 class LowCardinality(ClickHouseTypeEngine):
@@ -285,12 +321,52 @@ class Null(ClickHouseTypeEngine):
     __visit_name__ = 'null'
 
 
+class _TupleValue(tuple):
+    """Distinguish typed Tuples from plain Python tuples used as arrays."""
+
+
 class Tuple(ClickHouseTypeEngine):
     __visit_name__ = 'tuple'
 
     def __init__(self, *nested_types):
         self.nested_types = nested_types
         super(Tuple, self).__init__()
+
+    @memoized_property
+    def _static_cache_key(self):
+        fields = []
+        for field in self.nested_types:
+            name, field_type = field if isinstance(field, tuple) else (
+                None, field
+            )
+            type_key = to_instance(field_type)._static_cache_key
+            if type_key is NO_CACHE:
+                return NO_CACHE
+            fields.append((name, type_key))
+        return (type(self), tuple(fields))
+
+    def bind_processor(self, dialect):
+        if dialect.driver != 'http':
+            return None
+        item_processors = [
+            to_instance(
+                field[1] if isinstance(field, tuple) else field
+            )._cached_bind_processor(dialect)
+            for field in self.nested_types
+        ]
+
+        def process(value):
+            if isinstance(value, (tuple, list)):
+                items = [
+                    proc(item) if proc is not None else item
+                    for item, proc in zip(value, item_processors)
+                ]
+                if len(value) > len(item_processors):
+                    items.extend(value[len(item_processors):])
+                return _TupleValue(items)
+            return value
+
+        return process
 
 
 class Map(ClickHouseTypeEngine):
@@ -300,6 +376,28 @@ class Map(ClickHouseTypeEngine):
         self.key_type = key_type
         self.value_type = value_type
         super(Map, self).__init__()
+
+    def bind_processor(self, dialect):
+        if dialect.driver != 'http':
+            return None
+        key_proc = to_instance(self.key_type)._cached_bind_processor(dialect)
+        val_proc = to_instance(self.value_type)._cached_bind_processor(
+            dialect
+        )
+        if key_proc is None and val_proc is None:
+            return None
+
+        def process(value):
+            if isinstance(value, Mapping):
+                return {
+                    (key_proc(k) if key_proc else k): (
+                        val_proc(v) if val_proc else v
+                    )
+                    for k, v in value.items()
+                }
+            return value
+
+        return process
 
 
 class AggregateFunction(ClickHouseTypeEngine):
