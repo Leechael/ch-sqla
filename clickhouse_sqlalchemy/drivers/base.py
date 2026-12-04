@@ -766,13 +766,29 @@ class ClickHouseDialect(default.DefaultDialect):
         schema_translate_map = context.execution_options.get(
             'schema_translate_map'
         )
+        compiler = self.statement_compiler(
+            self, insert_stmt, schema_translate_map=schema_translate_map
+        )
+        child_bind_names = None
+        if self.renders_insert_values_template:
+            child_bind_names = self._build_nested_child_bind_names(
+                table, expanded[0], compiler
+            )
         statement = self._render_flattened_nested_insert(
             table, expanded[0], insert_stmt,
             include_values_template=self.renders_insert_values_template,
             bind_names=bind_names, schema_translate_map=schema_translate_map,
+            child_bind_names=child_bind_names, compiler=compiler,
         )
         driver_rows = expanded
-        if not self.renders_insert_values_template:
+        if self.renders_insert_values_template:
+            if any(k != v for k, v in child_bind_names.items()):
+                driver_rows = [
+                    {child_bind_names.get(key, key): value
+                     for key, value in row.items()}
+                    for row in expanded
+                ]
+        else:
             physical_names = {
                 bind_names.get(column.key, column.key): column.name
                 for column in table.columns
@@ -875,7 +891,7 @@ class ClickHouseDialect(default.DefaultDialect):
             except AttributeError:
                 pass
             else:
-                if isinstance(ch_settings, dict):
+                if isinstance(ch_settings, Mapping):
                     return ch_settings.get('flatten_nested')
 
             # Native driver (clickhouse_driver.Client)
@@ -884,7 +900,7 @@ class ClickHouseDialect(default.DefaultDialect):
             except AttributeError:
                 pass
             else:
-                if isinstance(native_settings, dict):
+                if isinstance(native_settings, Mapping):
                     return native_settings.get('flatten_nested')
 
             return None
@@ -897,7 +913,7 @@ class ClickHouseDialect(default.DefaultDialect):
         except AttributeError:
             pass
         else:
-            if isinstance(proto_settings, dict):
+            if isinstance(proto_settings, Mapping):
                 return proto_settings.get('flatten_nested')
 
         return None
@@ -1081,9 +1097,45 @@ class ClickHouseDialect(default.DefaultDialect):
 
         return expanded, changed
 
+    @staticmethod
+    def _build_nested_child_bind_names(table, row, compiler):
+        """Map ``parent.child`` keys to pyformat-safe bind names."""
+        escape_chars = compiler.bindname_escape_characters
+        used = set(row)
+        child_bind_names = {}
+
+        for column in table.columns:
+            if not isinstance(column.type, types.Nested):
+                continue
+            child_keys = [
+                '%s.%s' % (column.name, child.name)
+                for child in column.type.columns
+            ]
+            if not all(key in row for key in child_keys):
+                continue
+
+            for raw_name in child_keys:
+                if not any(ch in escape_chars for ch in raw_name):
+                    child_bind_names[raw_name] = raw_name
+                    continue
+
+                escaped = ''.join(
+                    escape_chars.get(ch, ch) for ch in raw_name
+                )
+                candidate = escaped
+                suffix = 1
+                while candidate in used:
+                    candidate = '%s_%d' % (escaped, suffix)
+                    suffix += 1
+                used.add(candidate)
+                child_bind_names[raw_name] = candidate
+
+        return child_bind_names
+
     def _render_flattened_nested_insert(
         self, table, row, insert_stmt, include_values_template,
         bind_names=None, schema_translate_map=None,
+        child_bind_names=None, compiler=None,
     ):
         """Build the INSERT text with dotted Nested column names.
 
@@ -1091,9 +1143,14 @@ class ClickHouseDialect(default.DefaultDialect):
         using the first row to render the structured INSERT column list.
         Future ClickHouse-specific INSERT modifiers must be forwarded here.
         """
-        compiler = self.statement_compiler(
-            self, insert_stmt, schema_translate_map=schema_translate_map
-        )
+        if compiler is None:
+            compiler = self.statement_compiler(
+                self, insert_stmt, schema_translate_map=schema_translate_map
+            )
+        if include_values_template and child_bind_names is None:
+            child_bind_names = self._build_nested_child_bind_names(
+                table, row, compiler
+            )
         preparer = compiler.preparer
         columns = []
         binds = []
@@ -1109,7 +1166,12 @@ class ClickHouseDialect(default.DefaultDialect):
                     continue
 
                 for child in column.type.columns:
-                    bind_name = '%s.%s' % (column.name, child.name)
+                    raw_name = '%s.%s' % (column.name, child.name)
+                    bind_name = (
+                        child_bind_names.get(raw_name, raw_name)
+                        if child_bind_names is not None
+                        else raw_name
+                    )
                     columns.append(
                         '%s.%s' % (
                             preparer.quote(column.name),

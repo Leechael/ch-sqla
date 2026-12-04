@@ -1,4 +1,5 @@
 import enum
+from types import MappingProxyType
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -460,12 +461,16 @@ class FlattenedNestedInsertExecutionTestCase(TestCase):
                 self.assertIn('"nested field".age', statement)
                 is_http = 'http' in execute.__name__
                 display_key = 'display_name' if is_http else 'display name'
+                nested_key = (
+                    'nested_field.age' if is_http else 'nested field.age'
+                )
                 self.assertEqual(parameters, [
-                    {display_key: 'alice', 'nested field.age': [34]},
-                    {display_key: 'bob', 'nested field.age': [29]},
+                    {display_key: 'alice', nested_key: [34]},
+                    {display_key: 'bob', nested_key: [29]},
                 ])
                 if is_http:
                     self.assertIn('%(display_name)s', statement)
+                    self.assertIn('%(nested_field.age)s', statement)
                     statement % parameters[0]
 
     def test_flatten_nested_insert_preserves_sql_expression_defaults(self):
@@ -1881,6 +1886,40 @@ class FlattenNestedDisabledDetectionTestCase(TestCase):
         )
         self.assertFalse(result)
 
+    def test_mapping_proxy_transport_settings_supported(self):
+        http_cursor = self._make_mock_cursor(
+            {'ch_settings': MappingProxyType({'flatten_nested': '0'})}
+        )
+        self.assertEqual(
+            self.dialect._get_transport_flatten_nested_setting(http_cursor),
+            '0',
+        )
+        self.assertTrue(
+            self.dialect._flatten_nested_disabled(self.context, http_cursor)
+        )
+
+        native_cursor = self._make_mock_cursor(
+            {'settings': MappingProxyType({'flatten_nested': '0'})}
+        )
+        self.assertEqual(
+            self.dialect._get_transport_flatten_nested_setting(native_cursor),
+            '0',
+        )
+        self.assertTrue(
+            self.dialect._flatten_nested_disabled(self.context, native_cursor)
+        )
+
+        asynch_cursor = self._make_asynch_mock_cursor(
+            MappingProxyType({'flatten_nested': '0'})
+        )
+        self.assertEqual(
+            self.dialect._get_transport_flatten_nested_setting(asynch_cursor),
+            '0',
+        )
+        self.assertTrue(
+            self.dialect._flatten_nested_disabled(self.context, asynch_cursor)
+        )
+
 
 class RememberFlattenNestedSettingMultilineTestCase(TestCase):
     """Regression: _flatten_nested_set_re must match multi-line SET."""
@@ -2124,3 +2163,147 @@ class NativeMultiAndInlineInsertTestCase(TestCase):
         )
         self.assertEqual(statement, 'INSERT ...')
         self.assertEqual(params, compiled.params)
+
+
+class HttpNestedChildBindEscapingTestCase(TestCase):
+    def _make_context(self, dialect, table):
+        stmt = table.insert()
+        compiled = stmt.compile(dialect=dialect)
+
+        class FakeContext:
+            isinsert = True
+            execution_options = {}
+
+        FakeContext.compiled = compiled
+        return str(compiled), FakeContext()
+
+    def test_http_nested_child_with_paren_and_percent_escapes_bind_name(self):
+        dialect = ClickHouseDialect_http()
+        table = Table(
+            'test_http_nested_escape',
+            MetaData(),
+            Column('id', types.UInt32),
+            Column(
+                'metrics',
+                types.Nested(
+                    Column('rate (usd)', types.Float64),
+                    Column('pct% (usd)', types.Float64),
+                ),
+            ),
+            engines.Memory(),
+        )
+        raw_sql, ctx = self._make_context(dialect, table)
+        statement, params = dialect._prepare_flattened_nested_insert(
+            raw_sql,
+            {
+                'id': 1,
+                'metrics': {'rate (usd)': [1.5], 'pct% (usd)': [25.0]},
+            },
+            ctx,
+        )
+
+        self.assertEqual(
+            statement,
+            'INSERT INTO test_http_nested_escape '
+            '(id, metrics."rate (usd)", metrics."pct%% (usd)") '
+            'VALUES (%(id)s, %(metrics.rate_AusdZ)s, '
+            '%(metrics.pctP_AusdZ)s)',
+        )
+        self.assertEqual(
+            params,
+            {
+                'id': 1,
+                'metrics.rate_AusdZ': [1.5],
+                'metrics.pctP_AusdZ': [25.0],
+            },
+        )
+        rendered = statement % Escaper().escape(params)
+        self.assertEqual(
+            rendered,
+            'INSERT INTO test_http_nested_escape '
+            '(id, metrics."rate (usd)", metrics."pct% (usd)") '
+            'VALUES (1, [1.5], [25.0])',
+        )
+
+    def test_http_nested_child_bind_collision_appends_unique_suffix(self):
+        dialect = ClickHouseDialect_http()
+        table = Table(
+            'test_http_nested_collision',
+            MetaData(),
+            Column('metrics.rate_AusdZ', types.UInt32),
+            Column(
+                'metrics',
+                types.Nested(
+                    Column('rate (usd)', types.Float64),
+                    Column('rate [usd]', types.Float64),
+                    Column('rate  usd ', types.Float64),
+                ),
+            ),
+            engines.Memory(),
+        )
+        raw_sql, ctx = self._make_context(dialect, table)
+        statement, params = dialect._prepare_flattened_nested_insert(
+            raw_sql,
+            [
+                {
+                    'metrics.rate_AusdZ': 7,
+                    'metrics': {
+                        'rate (usd)': [1.0],
+                        'rate [usd]': [2.0],
+                        'rate  usd ': [3.0],
+                    },
+                },
+            ],
+            ctx,
+        )
+
+        self.assertEqual(
+            statement,
+            'INSERT INTO test_http_nested_collision '
+            '("metrics.rate_AusdZ", metrics."rate (usd)", '
+            'metrics."rate [usd]", metrics."rate  usd ") '
+            'VALUES (%(metrics.rate_AusdZ)s, %(metrics.rate_AusdZ_1)s, '
+            '%(metrics.rate__usd_)s, %(metrics.rate__usd__1)s)',
+        )
+        self.assertEqual(
+            params,
+            [
+                {
+                    'metrics.rate_AusdZ': 7,
+                    'metrics.rate_AusdZ_1': [1.0],
+                    'metrics.rate__usd_': [2.0],
+                    'metrics.rate__usd__1': [3.0],
+                },
+            ],
+        )
+
+    def test_native_and_asynch_keep_physical_nested_child_keys(self):
+        for dialect in (
+            ClickHouseDialect_native(), ClickHouseDialect_asynch()
+        ):
+            with self.subTest(driver=dialect.driver):
+                table = Table(
+                    'test_native_nested_keys',
+                    MetaData(),
+                    Column('id', types.UInt32),
+                    Column(
+                        'metrics',
+                        types.Nested(Column('rate (usd)', types.Float64)),
+                    ),
+                    engines.Memory(),
+                )
+                raw_sql, ctx = self._make_context(dialect, table)
+                statement, params = dialect._prepare_flattened_nested_insert(
+                    raw_sql,
+                    {'id': 1, 'metrics': {'rate (usd)': [1.5]}},
+                    ctx,
+                )
+                self.assertEqual(
+                    statement,
+                    'INSERT INTO test_native_nested_keys '
+                    '(id, metrics."rate (usd)") VALUES',
+                )
+                self.assertEqual(
+                    params,
+                    {'id': 1, 'metrics.rate (usd)': [1.5]},
+                )
