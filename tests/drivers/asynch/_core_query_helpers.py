@@ -16,6 +16,7 @@ from sqlalchemy import bindparam
 from sqlalchemy import select
 from sqlalchemy import text
 from sqlalchemy.types import TypeDecorator
+from sqlalchemy.exc import DatabaseError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from clickhouse_sqlalchemy import engines
@@ -85,16 +86,39 @@ def _uuid(index=1):
     return f"00000000-0000-4000-8000-{index:012d}"
 
 
-def _engine():
+def _engine(settings=None):
+    """Build an async engine against the test server.
+
+    ``settings`` is merged over the defaults every test needs, so a test that
+    cares about one particular ClickHouse setting can name just that one.
+    """
+
+    connect_settings = {
+        "async_insert": 1,
+        "wait_for_async_insert": 1,
+    }
+    if settings:
+        connect_settings.update(settings)
+
     return create_async_engine(
         _clickhouse_url(),
-        connect_args={
-            "settings": {
-                "async_insert": 1,
-                "wait_for_async_insert": 1,
-            },
-        },
+        connect_args={"settings": connect_settings},
     )
+
+
+async def _require_datediff_millisecond(engine):
+    """Skip when the server's dateDiff cannot take a millisecond unit.
+
+    ClickHouse grew that unit after the oldest servers this project tests
+    against. It is the query under test that wants it, not the dialect or the
+    driver, so a server without it has nothing to say about either.
+    """
+
+    async with engine.connect() as conn:
+        try:
+            await conn.execute(text("SELECT dateDiff('millisecond', now(), now())"))
+        except DatabaseError:
+            pytest.skip("server's dateDiff does not support the millisecond unit")
 
 
 async def _drop(engine, table):
@@ -139,6 +163,7 @@ __all__ = [
     "_engine",
     "_execute_each",
     "_fixed_hex",
+    "_require_datediff_millisecond",
     "_table_name",
     "_uuid",
 ]

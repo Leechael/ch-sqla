@@ -1,8 +1,52 @@
 # Changelog
 
 ## [Unreleased]
+
+## [0.3.3rc6] - 2026-11-17
+### Changed
+- [asynch] Pin the driver dependency to [v0.4.0](https://github.com/Leechael/asynch/releases/tag/v0.4.0), by commit hash.
+  - Opt into timezone-aware UTC reads for bare `DateTime` and `DateTime64` values with `connect_args={"settings": {"datetime_as_utc": True}}` or `?datetime_as_utc=true` in the connection URL. The default remains off; explicit column timezones and native writes are unchanged.
+  - Parse `use_client_time_zone=false` and `use_client_time_zone=0` in the connection URL as false.
+
+### Known limitations
+- Aware parameters in `IN` against bare `DateTime` columns can raise ClickHouse Code 53. On ClickHouse 22.5/23.8, mixed-precision `DateTime64(3) IN (DateTime64(6))` can also return no match for the same instant. Align the column precision with the driver's microsecond parameters (`toDateTime64(column, 6) IN :values`); equality uses a different conversion path. These existing behaviors are not changed by this release.
+- SQLAlchemy's `literal_binds=True` renders aware datetimes as offset-bearing strings rather than the driver's typed bound values. These strings can raise Code 53 in timestamp comparisons; normal bound parameters use a different path.
+
+## [0.3.3rc5] - 2026-11-16
+### Changed
+- [asynch] Pin the driver dependency to [v0.4.0rc6](https://github.com/Leechael/asynch/releases/tag/v0.4.0rc6), by commit hash. Integer subclasses with custom string representations now render as numeric values in query parameters, including nested containers, while boolean output remains unchanged.
+
+### Fixed
+- [HTTP] Render integer and float subclasses as numeric values when escaping query parameters, even when they override string formatting. This applies to scalar parameters and nested containers; boolean output remains unchanged.
+- [packaging] Align the package's runtime version with its distribution version.
+
+## [0.3.3rc4] - 2026-09-26
+### Changed
+- [asynch] Pin the driver dependency to [v0.4.0rc5](https://github.com/Leechael/asynch/releases/tag/v0.4.0rc5), by commit hash.
+  - Settings in the URL reach the server again. This dialect always passes a `settings` connect argument, because it injects `join_use_nulls`. Under asynch rc1 to rc4 that replaced every setting parsed from the DSN, so a URL such as `clickhouse+asynch://.../db?async_insert=0` was silently ignored. asynch now merges `settings` key by key: an explicit setting, including the injected `join_use_nulls`, still wins over the same key in the URL.
+  - A pooled connection survives a move to another event loop. SQLAlchemy's pool can hand a connection to a loop other than the one it connected on, for example when Celery tasks each run under a fresh `async_to_sync` loop. The driver's ping then touched a closed loop, and its cleanup failed the query with `RuntimeError: Event loop is closed`. It now reconnects transparently.
+  - A server-announced `session_timezone` no longer outlives the statement it arrived with. Before, it went on shifting later `DateTime` reads on that pooled connection.
+
+## [0.3.3rc3] - 2026-08-14
+### Changed
+- [asynch] Pin the driver dependency to [v0.4.0rc4](https://github.com/Leechael/asynch/releases/tag/v0.4.0rc4). A connection whose socket has already broken no longer costs the process every connection after it. `Connection.close()` now clears its open and closed flags in a `finally`, so a `disconnect()` that raises on a dead socket leaves the object reporting itself closed instead of still open. The protocol-level `disconnect()` resets its wire state in a `finally` as well, which is the part that restores reconnection: `connect()` disconnects first whenever it still believes it is connected, so before this a single failing `writer.close()` was replayed on every later attempt and no further connection could be opened until the process was restarted. This dialect is the reason that path is reached at all, since it implements `is_disconnect()` and SQLAlchemy therefore invalidates and closes a pooled connection after a network error.
+- [packaging] The `asynch` dependency is pinned by commit hash rather than by git tag. A tag can be moved to a different commit, so a build that resolves one is not reproducible, and a consumer that validates the git references it builds from cannot see a tag carried in a dependency's own metadata.
+- [ci] The build matrix now runs one job against a ClickHouse server that is not on UTC (`TZ=Asia/Shanghai`, on the newest Python and server it carries). Every other job runs a UTC server, so a test that pins a server-rendered `DateTime` to a constant passed everywhere and would only fail for users elsewhere.
+
+## [0.3.3rc2] - 2026-07-26
+### Changed
+- [asynch] Pin the driver dependency to [v0.4.0rc3](https://github.com/Leechael/asynch/releases/tag/v0.4.0rc3). An aware `datetime` bound into an ordinary query is now sent as the instant it denotes rather than as a wall-time string, so a sub-second filter no longer widens to the column's resolution, a timezone-qualified column no longer shifts the value, and a daylight saving fall-back hour no longer makes two instants look alike. Statements carrying their rows as a payload (`VALUES`, `FORMAT`) keep the plain string.
+- [ci] The ClickHouse version matrix now runs every server it lists. It previously collapsed to a single one, so only 23.8 was ever exercised. The two servers that predate `DateTime64` are gone, since the suite cannot pass against them, and the verified floor is now 22.5.
+
+## [0.3.3rc1] - 2026-07-12
+### Changed
+- [asynch] Set `join_use_nulls` to 1 on every connection the dialect opens, unless the caller already set it. ClickHouse fills an unmatched `LEFT JOIN` column with the column type's default, so a missing row reads back as 0 for a number and as the epoch for a `DateTime64`, and it cannot be told apart from a row that really holds those values. SQLAlchemy's ORM decides a relationship is absent by looking for NULL, so it needs the setting to read such a join correctly. This changes the result of every `LEFT JOIN` run over an asynch connection that does not set `join_use_nulls` itself.
+
 ### Fixed
 - [asynch] SQLAlchemy 2.0.44+ compatibility: implement async cursor soft close hook (`_async_soft_close`). Solves issue [#393](https://github.com/xzkostyan/clickhouse-sqlalchemy/issues/393).
+- [asynch] Pin the driver dependency to [v0.4.0rc2](https://github.com/Leechael/asynch/releases/tag/v0.4.0rc2).
+- [asynch] Map DBAPI exceptions to the asynch error hierarchy so SQLAlchemy invalidates disconnected pooled connections and replaces them during pre-ping.
+- [asynch] Enable SQLAlchemy pool termination for asynch connections.
 
 ## [0.3.2] - 2024-06-12
 ### Added
@@ -362,7 +406,11 @@ Log, TinyLog, Null.
 - Chunked `INSERT INTO` in one request.
 - Engines: MergeTree, CollapsingMergeTree, SummingMergeTree, Buffer, Memory.
 
-[Unreleased]: https://github.com/xzkostyan/clickhouse-sqlalchemy/compare/0.3.2...HEAD
+[Unreleased]: https://github.com/xzkostyan/clickhouse-sqlalchemy/compare/0.3.3rc4...HEAD
+[0.3.3rc4]: https://github.com/xzkostyan/clickhouse-sqlalchemy/compare/0.3.3rc3...0.3.3rc4
+[0.3.3rc3]: https://github.com/xzkostyan/clickhouse-sqlalchemy/compare/0.3.3rc2...0.3.3rc3
+[0.3.3rc2]: https://github.com/xzkostyan/clickhouse-sqlalchemy/compare/0.3.3rc1...0.3.3rc2
+[0.3.3rc1]: https://github.com/xzkostyan/clickhouse-sqlalchemy/compare/0.3.2...0.3.3rc1
 [0.3.2]: https://github.com/xzkostyan/clickhouse-sqlalchemy/compare/0.3.1...0.3.2
 [0.3.1]: https://github.com/xzkostyan/clickhouse-sqlalchemy/compare/0.3.0...0.3.1
 [0.3.0]: https://github.com/xzkostyan/clickhouse-sqlalchemy/compare/0.2.7...0.3.0

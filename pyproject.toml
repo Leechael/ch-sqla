@@ -4,7 +4,7 @@ build-backend = "pdm.backend"
 
 [project]
 name = "clickhouse-sqlalchemy"
-version = "0.3.2"
+version = "0.3.3rc6"
 description = "Simple ClickHouse SQLAlchemy Dialect"
 readme = "README.rst"
 requires-python = ">=3.9,<4"
@@ -40,7 +40,7 @@ dependencies = [
     "SQLAlchemy>=2.0.0,<2.1.0",
     "requests",
     "clickhouse-driver>=0.1.2",
-    "asynch @ git+https://github.com/Leechael/asynch.git@1a74a71",
+    "asynch @ git+https://github.com/Leechael/asynch.git@532c53e871d61de49ce6ecd77b4864d5dd7a28f3",
 ]
 
 [project.urls]
@@ -91,7 +91,6 @@ lint = [
 ]
 coverage = [
     "coverage",
-    "coveralls<3.0.0",
 ]
 docs = [
     "sphinx",

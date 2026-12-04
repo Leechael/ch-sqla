@@ -30,6 +30,7 @@ class ClickHouseDialect_asynch(ClickHouseDialect_native):
     is_async = True
     supports_statement_cache = True
     supports_server_side_cursors = True
+    has_terminate = True
 
     @classmethod
     def import_dbapi(cls):
@@ -38,6 +39,19 @@ class ClickHouseDialect_asynch(ClickHouseDialect_native):
     @classmethod
     def get_pool_class(cls, url):
         return AsyncAdaptedQueuePool
+
+    def is_disconnect(self, e, connection, cursor):
+        seen = set()
+        while e is not None and id(e) not in seen:
+            seen.add(id(e))
+            if isinstance(
+                    e,
+                    (asynch.errors.NetworkError,
+                     asynch.errors.SocketTimeoutError),
+            ):
+                return True
+            e = e.__cause__
+        return False
 
     def _execute(self, connection, sql, scalar=False, **kwargs):
         if isinstance(sql, str):
