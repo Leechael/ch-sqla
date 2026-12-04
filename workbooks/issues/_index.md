@@ -101,12 +101,12 @@
 - #195 [Clickhouse alembic array nullable field](fixable/195-clickhouse-alembic-array-nullable-field.md) - 我们可以跟进修复 - medium
 - #190 [How to create AggregatingMergeTree table by materialized view from other tables?](qa/190-how-to-create-aggregatingmergetree-table-by-materialized-view-from-other.md) - 问答 - low
 - #189 [Nullable columns don't seem to work](fixable/189-nullable-columns-don-t-seem-to-work.md) - 我们可以跟进修复 - medium
-- #188 [how to set a timeout for session insert](qa/188-how-to-set-a-timeout-for-seesion-insert.md) - 问答 - low
+- #188 [how to set a timeout for session insert](qa/188-how-to-set-a-timeout-for-session-insert.md) - 问答 - low
 - #186 [session hangout without any error output](fixable/186-session-hangout-without-any-error-output.md) - 我们可以跟进修复 - medium
 - #157 [Nullable DateTime64(x) support](fixable/157-nullable-datetime64-x-support.md) - 我们可以跟进修复 - done-check
 - #150 [Array support](fixable/150-array-support.md) - 我们可以跟进修复 - done-check
 - #146 [Support CREATE TABLE IF NOT EXISTS](fixable/146-support-create-table-if-not-exists.md) - 我们可以跟进修复 - medium
-- #139 [When I use the aggregation function in superset, there is no return result](qa/139-when-i-use-the-aggregation-function-in-superset-there-is-no-return-resul.md) - 问答 - low
+- #139 [When I use the aggregation function in superset, there is no return result](qa/139-when-i-use-the-aggregation-function-in-superset-there-is-no-return-result.md) - 问答 - low
 - #135 [Nested not working](fixable/135-nested-not-working.md) - 我们可以跟进修复 - high
 - #132 ['nonetype' object has no attribute 'startswith' in drivers/http/transport.py](fixable/132-nonetype-object-has-no-attribute-startswith-in-drivers-http-transport-py.md) - 我们可以跟进修复 - medium
 - #122 [Problem with http protocol in clickhouse-sqlalchemy 0.1.5](fixable/122-problem-with-http-protocol-in-clickhouse-sqlalchemy-0-1-5.md) - 我们可以跟进修复 - medium
