@@ -1,5 +1,5 @@
 from decimal import Decimal
-from datetime import date
+from datetime import date, datetime
 import uuid
 
 from sqlalchemy import Column, literal
@@ -102,6 +102,23 @@ class EscapingTestCase(HttpSessionTestCase):
         self.assertEqual(e.escape([2 ** 64 - 1]), '[18446744073709551615]')
         self.assertEqual(e.escape([True]), '[True]')
         self.assertEqual(e.escape([True, False]), '[True,False]')
+
+    def test_escape_datetime_microseconds(self):
+        e = Escaper()
+        # Whole seconds keep second-precision output.
+        self.assertEqual(
+            e.escape([datetime(2017, 1, 2, 3, 4, 5)]),
+            "['2017-01-02 03:04:05']"
+        )
+        # Non-zero microseconds must be preserved.
+        self.assertEqual(
+            e.escape([datetime(2017, 1, 2, 3, 4, 5, 123456)]),
+            "['2017-01-02 03:04:05.123456']"
+        )
+        self.assertEqual(
+            e.escape_item(datetime(2017, 1, 2, 3, 4, 5, 1)),
+            "'2017-01-02 03:04:05.000001'"
+        )
 
     def test_escape_binary_mod(self):
         query = self.session.query(literal(1) % literal(2))
