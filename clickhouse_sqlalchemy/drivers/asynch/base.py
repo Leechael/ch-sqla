@@ -59,6 +59,8 @@ class ClickHouseDialect_asynch(ClickHouseDialect_native):
         return AsyncAdaptedQueuePool
 
     def is_disconnect(self, e, connection, cursor):
+        if getattr(cursor, '_stream_failure', None) is not None:
+            return True
         seen = set()
         while e is not None and id(e) not in seen:
             seen.add(id(e))

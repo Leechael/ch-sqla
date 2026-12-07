@@ -87,10 +87,7 @@ class AsyncAdapt_asynch_cursor:
         if getattr(self, '_soft_closed_memoized', {}):
             return
         try:
-            if self.server_side:
-                self.await_(self._close_stream())
-            else:
-                self.await_(self._cursor.close())
+            self.await_(self._cursor.close())
         except Exception:
             pass
 
@@ -106,8 +103,8 @@ class AsyncAdapt_asynch_cursor:
                         await protocol.send_cancel()
                         async for _ in protocol.packet_generator():
                             pass
-            except (Exception, asyncio.CancelledError, KeyboardInterrupt):
-                connection.terminate()
+            except (Exception, asyncio.CancelledError, KeyboardInterrupt) as e:
+                self._abort_stream(e)
                 raise
             finally:
                 if connection._streaming_cursor is self:
@@ -145,18 +142,25 @@ class AsyncAdapt_asynch_cursor:
         async with self._execute_mutex:
             connection._ensure_idle()
             if self.server_side:
+                self._sqlalchemy_connection = getattr(
+                    context, 'root_connection', None
+                )
+                self._stream_failure = None
                 connection._streaming_cursor = self
             try:
                 result = await self._cursor.execute(
                     operation, args=params, context=context
                 )
-            except (Exception, asyncio.CancelledError, KeyboardInterrupt):
+            except (Exception, asyncio.CancelledError, KeyboardInterrupt) as e:
                 if self.server_side:
-                    connection.terminate()
+                    self._handle_stream_error(e)
                 raise
 
             self._rows = []
-            if not self.server_side and self.description is not None:
+            if self.server_side:
+                if not self._connection.is_query_executing:
+                    connection._streaming_cursor = None
+            elif self.description is not None:
                 self._rows = list(await self._cursor.fetchall())
             return result
 
@@ -221,8 +225,8 @@ class AsyncAdapt_asynch_cursor:
                     rows = await self._cursor.fetchall()
                 else:
                     rows = await self._cursor.fetchmany(size)
-            except (Exception, asyncio.CancelledError, KeyboardInterrupt):
-                connection.terminate()
+            except (Exception, asyncio.CancelledError, KeyboardInterrupt) as e:
+                self._handle_stream_error(e)
                 raise
 
             if not self._connection.is_query_executing:
@@ -232,7 +236,43 @@ class AsyncAdapt_asynch_cursor:
 
 class AsyncAdapt_asynch_ss_cursor(AsyncAdapt_asynch_cursor):
     server_side = True
-    __slots__ = ()
+    __slots__ = ('_sqlalchemy_connection', '_stream_failure')
+
+    def __init__(self, adapt_connection):
+        super().__init__(adapt_connection)
+        self._sqlalchemy_connection = None
+        self._stream_failure = None
+
+    def _handle_stream_error(self, error):
+        connection = self._adapt_connection
+        if (
+            isinstance(error, connection.dbapi.ServerException)
+            and self._connection.connected
+            and not self._connection.is_query_executing
+        ):
+            connection._streaming_cursor = None
+        else:
+            self._abort_stream(error)
+
+    def _abort_stream(self, error):
+        self._stream_failure = error
+        self._adapt_connection.terminate()
+
+    def close(self):
+        try:
+            self.await_(self._close_stream())
+        finally:
+            error, self._stream_failure = self._stream_failure, None
+            owner = self._sqlalchemy_connection
+            self._sqlalchemy_connection = None
+            # CursorResult.close() logs close errors without invalidating.
+            # An old result must not invalidate a replacement checkout.
+            if (
+                error is not None and owner is not None
+                and not (owner.closed or owner.invalidated)
+                and owner.connection.dbapi_connection is self._adapt_connection
+            ):
+                owner.invalidate(error)
 
 
 class AsyncAdapt_asynch_dbapi:
