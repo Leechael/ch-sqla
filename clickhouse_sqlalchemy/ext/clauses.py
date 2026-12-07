@@ -1,12 +1,12 @@
 from sqlalchemy import exc
-from sqlalchemy.sql import type_api, roles
+from sqlalchemy.sql import coercions, roles, type_api
 from sqlalchemy.sql.elements import (
     BindParameter,
     ColumnElement,
     ClauseList
 )
 from sqlalchemy.sql.util import _offset_or_limit_clause
-from sqlalchemy.sql.visitors import Visitable
+from sqlalchemy.sql.visitors import InternalTraversal, Visitable
 
 
 class SampleParam(BindParameter):
@@ -41,6 +41,26 @@ class LimitByClause:
 
     def __bool__(self):
         return bool(self.by_clauses.clauses)
+
+
+class WithFill(ColumnElement):
+    """Apply WITH FILL to an ORDER BY key, including its sort modifiers."""
+
+    __visit_name__ = 'with_fill'
+    _traverse_internals = [
+        ('element', InternalTraversal.dp_clauseelement),
+        ('from_', InternalTraversal.dp_clauseelement),
+        ('to', InternalTraversal.dp_clauseelement),
+        ('step', InternalTraversal.dp_clauseelement),
+    ]
+
+    def __init__(self, element, *, from_=None, to=None, step=None):
+        self.element = coercions.expect(roles.OrderByRole, element)
+        self.from_, self.to, self.step = (
+            coercions.expect(roles.ExpressionElementRole, value)
+            if value is not None else None
+            for value in (from_, to, step)
+        )
 
 
 class Lambda(ColumnElement):

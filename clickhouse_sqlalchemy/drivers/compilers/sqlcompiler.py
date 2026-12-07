@@ -88,6 +88,15 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
             self.process(func.clauses.clauses[2], **kw)
         )
 
+    def visit_with_fill(self, element, **kw):
+        text = self.process(element.element, **kw) + ' WITH FILL'
+        for keyword, value in (
+            ('FROM', element.from_), ('TO', element.to), ('STEP', element.step)
+        ):
+            if value is not None:
+                text += f' {keyword} {self.process(value, **kw)}'
+        return text
+
     def limit_by_clause(self, select, **kw):
         text = ''
         limit_by_clause = select._limit_by_clause
