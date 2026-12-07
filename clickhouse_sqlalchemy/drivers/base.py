@@ -248,6 +248,7 @@ class ClickHouseDialect(default.DefaultDialect):
             'materialized': None,
             'alias': None,
             'after': None,
+            'cluster': None,
         }),
     ]
 
