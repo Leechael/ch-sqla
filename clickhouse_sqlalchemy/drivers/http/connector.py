@@ -106,7 +106,7 @@ class Cursor(object):
     _types = None
     # Result data iterable:
     _response = None
-    # Result data prefetch cache:
+    # Prefetched rows are stored in reverse order so fetchone can pop the tail.
     _rows = None
 
     def __init__(self, connection):
@@ -196,7 +196,7 @@ class Cursor(object):
         if self._rows is not None:
             if not self._rows:
                 return None
-            return self._rows.pop(0)
+            return self._rows.pop()
 
         return next(self._response, None)
 
@@ -205,8 +205,14 @@ class Cursor(object):
 
         # `self._prefetch` case:
         if self._rows is not None:
-            rv = self._rows[:size]
-            self._rows = self._rows[size:]
+            if size is None:
+                # The previous list slices returned all rows without draining.
+                return self._rows[::-1]
+            stop = slice(size).indices(len(self._rows))[1]
+            start = len(self._rows) - stop
+            rv = self._rows[start:]
+            del self._rows[start:]
+            rv.reverse()
             return rv
 
         rows = []
@@ -224,6 +230,7 @@ class Cursor(object):
         if self._rows is not None:
             rv = self._rows
             self._rows = []
+            rv.reverse()
             return rv
 
         rows = []
@@ -278,6 +285,7 @@ class Cursor(object):
 
         if self._prefetch:
             self._rows = list(response)
+            self._rows.reverse()
 
     def _reset_state(self):
         """
