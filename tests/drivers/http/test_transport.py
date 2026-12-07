@@ -370,6 +370,126 @@ class ResultFormatTestCase(TestCase):
                 with self.assertRaises(ValueError):
                     self.cursor.execute('SELECT dt')
 
+    @mock.activate
+    def test_parse_array_shapes_and_keep_scalar_columns(self):
+        mock.post(
+            self.url,
+            body=(
+                b'a\tn\te\tnil\ts\tu\nArray(Array(Nullable(String)))\t'
+                b'Array(Array(Nullable(Int16)))\tArray(Nothing)\t'
+                b'Array(Nullable(Nothing))\tString\tUInt8\n'
+                rb"[['a,b','[x]','\'','\\','\\\'','\\n','\\N','NULL',NULL,'',"
+                b"'\"',"
+                rb"'\0\b\t\n\f\r'],[]]"
+                b'\t[[1,NULL,-2],[]]\t[]\t[NULL]\t[1,2]\\t\\\\N\t1\n'
+            ),
+        )
+        self.cursor.execute('SELECT a, n, e, nil, s, u')
+        self.assertEqual(self.cursor.fetchall(), [[
+            [['a,b', '[x]', "'", '\\', "\\'", '\\n', '\\N', 'NULL', None, '',
+              '"', '\0\b\t\n\f\r'], []],
+            [[1, None, -2], []], [], [None], '[1,2]\t\\N', 1,
+        ]])
+
+    @mock.activate
+    def test_parse_array_scalar_types(self):
+        mock.post(
+            self.url,
+            body=(
+                b'b\ti\tu\tf\td\nArray(Bool)\tArray(Int128)\tArray(UInt256)\t'
+                b'Array(Float32)\tArray(Float64)\n[true,false]\t'
+                b'[-170141183460469231731687303715884105728]\t'
+                b'[115792089237316195423570985008687907853269984665640564039'
+                b'457584007913129639935]\t[0.1,inf,-inf]\t[1e-8,nan]\n'
+            ),
+        )
+        self.cursor.execute('SELECT b, i, u, f, d')
+        flags, signed, unsigned, f32, f64 = self.cursor.fetchone()
+        self.assertIs(flags[0], True)
+        self.assertIs(flags[1], False)
+        self.assertEqual(signed, [-2**127])
+        self.assertEqual(unsigned, [2**256 - 1])
+        self.assertEqual(f32, [
+            0.10000000149011612, float('inf'), -float('inf'),
+        ])
+        self.assertEqual(f64[0], 1e-8)
+        self.assertNotEqual(f64[1], f64[1])  # NaN
+
+    @mock.activate
+    def test_parse_array_strings_respects_unicode_errors(self):
+        connection = connect(
+            self.url, 'default', 'default', '',
+            unicode_errors='surrogateescape',
+        )
+        self.addCleanup(connection.transport.http.close)
+        mock.post(
+            self.url, body=b"a\nArray(String)\n['caf\xc3\xa9','\xff']\n",
+        )
+        cursor = connection.cursor()
+        cursor.execute('SELECT a')
+        self.assertEqual(cursor.fetchall(), [[['caf\xe9', '\udcff']]])
+
+    @mock.activate
+    def test_unsupported_array_types_keep_legacy_text(self):
+        mock.post(
+            self.url,
+            body=(
+                "a\tb\tc\nArray(Tuple(UInt8, String))\t"
+                "Array(Array(Nullable(Decimal(10, 2))))\tArray(IPv4)\n"
+                "[(1,'a\\'b')]\t[[NULL,1.23]]\t['1.2.3.4']\n"
+            ),
+        )
+        self.cursor.execute('SELECT a, b, c')
+        self.assertEqual(self.cursor.fetchall(), [
+            ["[(1,'a'b')]", '[[NULL,1.23]]', "['1.2.3.4']"],
+        ])
+
+    @mock.activate
+    def test_raw_array_results_keep_wire_text(self):
+        body = "['a,b','\\\\N','\\'']\n"
+        mock.post(self.url, body=body, headers={'X-ClickHouse-Format': 'TSV'})
+        self.assertEqual(
+            self.connection.transport.raw('SELECT a FORMAT TSV'), body,
+        )
+
+    def test_rejects_malformed_arrays(self):
+        for type_, value in (
+            ('Array(Int8)', b'1'),
+            ('Array(Int8)', rb'\N'),
+            ('Array(Int8)', b'[1'),
+            ('Array(Int8)', b'[1,]'),
+            ('Array(Int8)', b'[1]]'),
+            ('Array(Int8)', b'[1 2]'),
+            ('Array(Int8)', b'[NULL]'),
+            ('Array(Int8)', b'[128]'),
+            ('Array(UInt8)', b'[-1]'),
+            ('Array(Int8)', b"['1']"),
+            ('Array(Bool)', b'[yes]'),
+            ('Array(Float64)', b'[1_0]'),
+            ('Array(Float64)', b'[1e999]'),
+            ('Array(Float64)', b'[1e-999]'),
+            ('Array(Float32)', b'[1e99]'),
+            ('Array(Float32)', b'[1e-99]'),
+            ('Array(Array(Int8))', b'[1]'),
+            ('Array(Nullable(String))', b'[NULLx]'),
+            ('Array(String)', b"['unclosed]"),
+            ('Array(String)', rb"['\q']"),
+            ('Array(String)', rb"['no end\']"),
+            ('Array(String)', rb"[\N]"),
+        ):
+            case = self.subTest(type_=type_, value=value)
+            with case, RequestsMock() as mocker:
+                body = f'a\n{type_}\n'.encode() + value + b'\n'
+                mocker.post(self.url, body=body)
+                with self.assertRaisesRegex(ValueError, 'ClickHouse Array'):
+                    self.cursor.execute('SELECT a')
+
+    @mock.activate
+    def test_rejects_wrong_field_count_in_array_row(self):
+        mock.post(self.url, body=b'a\nArray(Int8)\n[1]\textra\n')
+        with self.assertRaisesRegex(DatabaseException, 'Invalid.*row'):
+            self.cursor.execute('SELECT a')
+
     def test_rejects_headerless_tsv(self):
         for second_row in ('UInt8', '\\N'):
             with self.subTest(second_row=second_row), RequestsMock() as mocker:
@@ -530,6 +650,32 @@ def test_datetime_timezone_select(use_pendulum):
         assert row.utc == utc.replace(tzinfo=tzinfo)
         assert row.local == local.replace(tzinfo=tzinfo)
         assert row.missing is None
+
+
+def test_array_select():
+    query = """
+        SELECT array('a,b', char(39), concat(char(92), 'n'), 'NULL',
+                     concat(char(92), 'N'), char(9, 10)) AS strings,
+               CAST([[1, NULL], [], [-2]] AS Array(Array(Nullable(Int16))))
+                   AS numbers,
+               emptyArrayInt32() AS empty,
+               [toFloat32(0.1)] AS real,
+               '[1,2]' AS plain,
+               toUInt8(1) AS scalar
+    """
+    with Session() as session:
+        engine = create_engine(system_http_uri, connect_args={
+            'http_session': session, 'stream': True,
+        })
+        try:
+            with engine.connect() as connection:
+                row = connection.exec_driver_sql(query).one()
+        finally:
+            engine.dispose()
+    assert row == (
+        ['a,b', "'", '\\n', 'NULL', '\\N', '\t\n'],
+        [[1, None], [], [-2]], [], [0.10000000149011612], '[1,2]', 1,
+    )
 
 
 class TransportCase(HttpSessionTestCase):
