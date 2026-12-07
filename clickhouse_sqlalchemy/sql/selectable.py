@@ -1,4 +1,5 @@
 from sqlalchemy.sql.base import _generative
+from sqlalchemy.sql.cache_key import NO_CACHE
 from sqlalchemy.sql.selectable import (
     Select as StandardSelect,
 )
@@ -22,6 +23,29 @@ class Select(StandardSelect):
     _sample_clause = None
     _limit_by_clause = None
     _array_join = None
+
+    @staticmethod
+    def _compile_state_factory(statement, *args, **kwargs):
+        state = StandardSelect._compile_state_factory(
+            statement, *args, **kwargs
+        )
+        target = state.statement
+        eager_adapter = getattr(state, 'compound_eager_adapter', None)
+        if eager_adapter is not None:
+            # The inner SELECT reads the original tables and applies limits.
+            # The outer SELECT only adds the eager-loading joins.
+            target = eager_adapter.selectable.element
+
+        if target is not statement:
+            target._final_clause = statement._final_clause
+            target._sample_clause = statement._sample_clause
+            target._limit_by_clause = statement._limit_by_clause
+        return state
+
+    def _gen_cache_key(self, anon_map, bindparams):
+        # The standard cache traversal omits the ClickHouse-specific clauses.
+        anon_map[NO_CACHE] = True
+        return None
 
     @_generative
     def with_cube(self):
