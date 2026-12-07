@@ -43,6 +43,9 @@ dependencies = [
     "asynch @ git+https://github.com/Leechael/asynch.git@532c53e871d61de49ce6ecd77b4864d5dd7a28f3",
 ]
 
+[project.optional-dependencies]
+pendulum = ["pendulum>=3.0"]
+
 [project.urls]
 Documentation = "https://clickhouse-sqlalchemy.readthedocs.io"
 Changes = "https://github.com/Leechael/clickhouse-sqlalchemy/blob/master/CHANGELOG.md"
