@@ -5,8 +5,11 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import aliased, joinedload, registry, relationship
 
-from clickhouse_sqlalchemy import make_session, types, Table, engines
+from clickhouse_sqlalchemy import (
+    Table, engines, make_session, types, with_fill,
+)
 from clickhouse_sqlalchemy import select as clickhouse_select
+from clickhouse_sqlalchemy.drivers.base import clickhouse_dialect
 from clickhouse_sqlalchemy.drivers.native.base import dialect as native_dialect
 from clickhouse_sqlalchemy.ext.clauses import Lambda
 from tests.session import system_native_session
@@ -423,6 +426,54 @@ class CoreORMModifierCompilationTestCase(TestCase):
         )
         self.assertEqual(sql.count('ARRAY JOIN'), 1)
         self.assertEqual(sql.count('WITH TOTALS'), 1)
+
+
+class WithFillEagerLoadTestCase(TestCase):
+    def test_limit_keeps_fill_in_inner_order_by(self):
+        mapper_registry = registry()
+        self.addCleanup(mapper_registry.dispose)
+        metadata = mapper_registry.metadata
+        parent = Table(
+            'parent', metadata, Column('id', types.Int32, primary_key=True),
+        )
+        child = Table(
+            'child', metadata, Column('id', types.Int32, primary_key=True),
+            Column('parent_id', types.Int32, ForeignKey(parent.c.id)),
+        )
+
+        class Parent:
+            pass
+
+        class Child:
+            pass
+
+        mapper_registry.map_imperatively(Child, child)
+        mapper_registry.map_imperatively(
+            Parent, parent, properties={'children': relationship(Child)}
+        )
+
+        for key, direction, start, stop, step in (
+            (Parent.id.asc(), 'ASC', 0, 5, 1),
+            (Parent.id.desc(), 'DESC', 5, 0, -1),
+        ):
+            with self.subTest(direction=direction):
+                stmt = clickhouse_select(Parent).options(
+                    joinedload(Parent.children)
+                ).order_by(with_fill(key, from_=start, to=stop, step=step))
+                sql = ' '.join(str(stmt.limit(5).compile(
+                    dialect=clickhouse_dialect,
+                    compile_kwargs={'literal_binds': True},
+                )).split())
+                self.assertIn('FROM (SELECT parent.id AS id FROM parent', sql)
+                self.assertIn(
+                    f'ORDER BY parent.id {direction} WITH FILL '
+                    f'FROM {start} TO {stop} STEP {step} LIMIT 5) AS anon_1',
+                    sql,
+                )
+                self.assertTrue(
+                    sql.endswith(f'ORDER BY anon_1.id {direction}'), sql
+                )
+                self.assertEqual(sql.count('WITH FILL'), 1)
 
 
 class QueryModifierCacheTestCase(TestCase):

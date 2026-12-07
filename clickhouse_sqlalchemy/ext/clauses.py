@@ -3,7 +3,8 @@ from sqlalchemy.sql import coercions, roles, type_api
 from sqlalchemy.sql.elements import (
     BindParameter,
     ColumnElement,
-    ClauseList
+    ClauseList,
+    _label_reference,
 )
 from sqlalchemy.sql.util import _offset_or_limit_clause
 from sqlalchemy.sql.visitors import InternalTraversal, Visitable
@@ -43,19 +44,20 @@ class LimitByClause:
         return bool(self.by_clauses.clauses)
 
 
-class WithFill(ColumnElement):
+class WithFill(_label_reference):
     """Apply WITH FILL to an ORDER BY key, including its sort modifiers."""
 
+    # Joined eager loading unwraps label references when projecting sort keys
+    # and when reapplying their ordering outside the limited subquery.
     __visit_name__ = 'with_fill'
-    _traverse_internals = [
-        ('element', InternalTraversal.dp_clauseelement),
+    _traverse_internals = _label_reference._traverse_internals + [
         ('from_', InternalTraversal.dp_clauseelement),
         ('to', InternalTraversal.dp_clauseelement),
         ('step', InternalTraversal.dp_clauseelement),
     ]
 
     def __init__(self, element, *, from_=None, to=None, step=None):
-        self.element = coercions.expect(roles.OrderByRole, element)
+        super().__init__(coercions.expect(roles.OrderByRole, element))
         self.from_, self.to, self.step = (
             coercions.expect(roles.ExpressionElementRole, value)
             if value is not None else None
