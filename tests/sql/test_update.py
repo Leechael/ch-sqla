@@ -1,8 +1,61 @@
-from sqlalchemy import Column, exc, update, func
+from sqlalchemy import Column, bindparam, exc, func, select, update
 
 from clickhouse_sqlalchemy import types, Table, engines
-from tests.testcase import NativeSessionTestCase
+from tests.testcase import CompilationTestCase, NativeSessionTestCase
 from tests.util import mock_object_attr
+
+
+class UpdateAssignmentTestCase(CompilationTestCase):
+    def setUp(self):
+        super().setUp()
+        self.table = Table(
+            'events', self.metadata(),
+            Column('id', types.Int32, primary_key=True),
+            Column('value', types.Int32),
+            Column('select', types.Int32),
+            engines.MergeTree(order_by=('id', )),
+            schema='analytics'
+        )
+
+    def test_update_from_column(self):
+        table = self.table
+        query = table.update().where(table.c.id == 25).values(
+            value=table.c['select']
+        )
+        self.assertEqual(
+            self.compile(query, literal_binds=True),
+            'ALTER TABLE analytics.events UPDATE value="select" WHERE id = 25'
+        )
+
+    def test_update_from_arithmetic_and_function(self):
+        table = self.table
+        value = func.abs(
+            table.c['select'] - bindparam('offset', 3)
+        ) + table.c.value
+        query = table.update().where(
+            table.c.id == bindparam('id', 25)
+        ).values(value=value)
+        compiled = self._compile(query)
+        self.assertEqual(
+            str(compiled),
+            'ALTER TABLE analytics.events UPDATE '
+            'value=(abs("select" - %(offset)s) + value) WHERE id = %(id)s'
+        )
+        self.assertEqual(compiled.params, {'offset': 3, 'id': 25})
+
+    def test_update_with_scalar_select(self):
+        table = self.table
+        lookup = select(func.max(table.c.value)).where(table.c.id == 2)
+        query = table.update().where(table.c.id == 25).values(
+            value=table.c.value + lookup.scalar_subquery()
+        )
+        self.assertEqual(
+            self.compile(query, literal_binds=True),
+            'ALTER TABLE analytics.events UPDATE value=(value + '
+            '(SELECT max(analytics.events.value) AS max_1 '
+            'FROM analytics.events WHERE analytics.events.id = 2)) '
+            'WHERE id = 25'
+        )
 
 
 class UpdateTestCase(NativeSessionTestCase):
