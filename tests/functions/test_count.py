@@ -81,7 +81,9 @@ class QueryCountExecutionTestCase(TestCase):
     def test_array_join_counts_do_not_share_compiled_sql(self):
         numbers = Table('numbers', MetaData(), Column('number', types.UInt64),
                         schema='system')
-        source = select(numbers.c.number).limit(4).subquery()
+        source = select(
+            numbers.c.number, func.range(numbers.c.number).label('items')
+        ).limit(4).subquery()
         engine = system_native_session.bind
         for order in (('plain', 'array', 'left'), ('left', 'array', 'plain')):
             with self.subTest(order=order), engine.connect() as connection:
@@ -89,7 +91,7 @@ class QueryCountExecutionTestCase(TestCase):
                 connection = connection.execution_options(compiled_cache=cache)
                 with make_session(connection) as session:
                     plain = session.query(source.c.number)
-                    items = func.range(source.c.number)
+                    items = source.c['items']
                     queries = {
                         'plain': (plain, 4),
                         'array': (plain.array_join(items), 6),
