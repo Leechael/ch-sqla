@@ -40,6 +40,7 @@ class Query(BaseQuery):
             self._final is not None
             or self._sample is not None
             or self._limit_by is not None
+            or self._array_join is not None
         ):
             # Use the uncacheable CH SELECT only for these modifiers. The
             # standard cache key would be identical to the unmodified query.
@@ -57,6 +58,16 @@ class Query(BaseQuery):
         )
 
         return statement
+
+    def _from_selectable(self, fromclause, set_entity_from=True):
+        query = super()._from_selectable(fromclause, set_entity_from)
+        # The wrapped query already carries these clauses in its own SELECT.
+        for attr in (
+            "_with_cube", "_with_rollup", "_with_totals", "_final",
+            "_sample", "_limit_by", "_array_join",
+        ):
+            query.__dict__.pop(attr, None)
+        return query
 
     @_generative
     def with_cube(self):
