@@ -15,6 +15,23 @@ VERSION = (0, 0, 1, None)
 
 class ClickHouseAsynchExecutionContext(ClickHouseExecutionContext):
     def create_server_side_cursor(self):
+        options = self.execution_options
+        # asynch writes the max_block_size option into settings in place,
+        # using zero when the option is missing.
+        settings = dict(options.get('settings', {}))
+        if 'max_block_size' in options:
+            max_block_size = options['max_block_size']
+        elif 'max_block_size' in settings:
+            max_block_size = settings['max_block_size']
+        else:
+            connection = self._dbapi_connection.driver_connection
+            max_block_size = connection._connection.settings.get(
+                'max_block_size', options.get('max_row_buffer', 1000)
+            )
+        self.execution_options = options.union({
+            'max_block_size': max_block_size,
+            'settings': settings,
+        })
         return self.create_default_cursor()
 
 

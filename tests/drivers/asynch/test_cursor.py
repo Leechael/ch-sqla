@@ -39,17 +39,55 @@ class CursorTestCase(AsynchSessionTestCase):
 
         self.assertListEqual(list(rv), [(x,) for x in range(5)])
 
-    async def test_execute_with_stream(self):
-        async with self.connection.stream(
-            text("SELECT * FROM system.numbers LIMIT 10"),
-            execution_options={'max_block_size': 1}
-        ) as result:
-            idx = 0
-            async for r in result:
-                self.assertEqual(r[0], idx)
-                idx += 1
 
-        self.assertEqual(idx, 10)
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'options, expected_block_size',
+    [
+        ({}, 1000),
+        ({'max_row_buffer': 2}, 2),
+        ({'yield_per': 2}, 2),
+        ({'settings': {'max_threads': 2}}, 1000),
+        ({'settings': {'max_block_size': 3}, 'max_row_buffer': 2}, 3),
+        ({'max_block_size': 4, 'settings': {'max_block_size': 3}}, 4),
+    ],
+    ids=[
+        'default', 'buffer', 'yield-per', 'other-setting', 'setting', 'option',
+    ],
+)
+async def test_execute_with_stream(options, expected_block_size):
+    engine = create_async_engine(system_asynch_uri)
+    statement = text(
+        "SELECT number, getSetting('max_block_size') FROM numbers(10)"
+    )
+    original_settings = options.get('settings', {}).copy()
+    try:
+        async with engine.connect() as connection:
+            async with connection.stream(
+                statement, execution_options=options
+            ) as result:
+                rows = [tuple(row) async for row in result]
+
+        assert rows == [(i, expected_block_size) for i in range(10)]
+        assert options.get('settings', {}) == original_settings
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_stream_preserves_connection_block_size():
+    engine = create_async_engine(
+        system_asynch_uri,
+        connect_args={'settings': {'max_block_size': 3}},
+    )
+    try:
+        async with engine.connect() as connection:
+            async with connection.stream_scalars(
+                text("SELECT getSetting('max_block_size')")
+            ) as result:
+                assert [size async for size in result] == [3]
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio
