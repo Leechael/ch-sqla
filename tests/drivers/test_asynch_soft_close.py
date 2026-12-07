@@ -185,7 +185,7 @@ def test_asynch_stream_execution_context_options(
     context = dialect.execution_ctx_cls()
     context.execution_options = immutabledict(options)
     context._dbapi_connection = SimpleNamespace(
-        cursor=lambda: cursor,
+        cursor=lambda server_side=False: cursor,
         driver_connection=SimpleNamespace(
             _connection=SimpleNamespace(settings=connection_settings),
         ),
