@@ -22,7 +22,7 @@ Both declarative and constructor-style tables supported:
 
         engine = create_engine(uri)
         session = make_session(engine)
-        metadata = MetaData(bind=engine)
+        metadata = MetaData()
 
         Base = get_declarative_base(metadata=metadata)
 
@@ -185,14 +185,10 @@ declarative ``__table_args__``:
 
     .. code-block:: python
 
-        from sqlalchemy import create_engine, MetaData, Column
-        from clickhouse_sqlalchemy import (
-            get_declarative_base, types, engines
-        )
+        from sqlalchemy import Column, func
+        from clickhouse_sqlalchemy import get_declarative_base, types, engines
 
-        engine = create_engine('clickhouse://localhost')
-        metadata = MetaData(bind=engine)
-        Base = get_declarative_base(metadata=metadata)
+        Base = get_declarative_base()
 
         class Statistics(Base):
             date = Column(types.Date, primary_key=True)
@@ -212,13 +208,10 @@ Or in table:
 
     .. code-block:: python
 
-        from sqlalchemy import create_engine, MetaData, Column, text
-        from clickhouse_sqlalchemy import (
-            get_declarative_base, types, engines
-        )
+        from sqlalchemy import Column, MetaData, text
+        from clickhouse_sqlalchemy import Table, types, engines
 
-        engine = create_engine('clickhouse+native://localhost/default')
-        metadata = MetaData(bind=engine)
+        metadata = MetaData()
 
         statistics = Table(
             'statistics', metadata,
@@ -342,9 +335,9 @@ Tables can be reflected with engines
         from clickhouse_sqlalchemy import Table
 
         engine = create_engine('clickhouse+native://localhost/default')
-        metadata = MetaData(bind=engine)
+        metadata = MetaData()
 
-        statistics = Table('statistics', metadata, autoload=True)
+        statistics = Table('statistics', metadata, autoload_with=engine)
 
 .. note::
 
@@ -464,15 +457,11 @@ following way:
 
     .. code-block:: python
 
-        from sqlalchemy import create_engine, MetaData, Column
-        from clickhouse_sqlalchemy import (
-            Table, get_declarative_base, types
-        )
+        from sqlalchemy import Column, MetaData
+        from clickhouse_sqlalchemy import Table, types
         from clickhouse_sqlalchemy.engines.base import Engine
 
-        engine = create_engine('clickhouse://localhost/default')
-        metadata = MetaData(bind=engine)
-        Base = get_declarative_base(metadata=metadata)
+        metadata = MetaData()
 
         class Kafka(Engine):
             def __init__(self, broker_list, topic_list):
@@ -508,7 +497,12 @@ from two steps:
 * storage definition (table that will store data);
 * ``SELECT`` query definition.
 
+This example uses an ``Ordinary`` database. Set ``engine`` to connect to that
+database before creating the source table and view.
+
     .. code-block:: python
+
+        from sqlalchemy import func
 
         from clickhouse_sqlalchemy import MaterializedView, select
 
@@ -543,17 +537,17 @@ from two steps:
         Stat = Statistics
 
         # Define SELECT for Materialized View
-        MatView = MaterializedView(GroupedStatistics, select([
+        MatView = MaterializedView(GroupedStatistics, select(
             Stat.date.label('date'),
-            func.sum(Stat.metric1 * Stat.sign).label('metric1')
-        ]).where(
+            func.sum(Stat.metric1 * Stat.sign).label('metric1'),
+        ).where(
             Stat.grouping > 42
         ).group_by(
             Stat.date
         ))
 
-        Stat.__table__.create()
-        MatView.create()
+        Stat.__table__.create(engine)
+        MatView.create(engine)
 
 Defining materialized views in code is useful for further migrations.
 Autogeneration can reduce possible human errors in case of columns and
@@ -627,11 +621,11 @@ You can emit simple DDL. Example ``CREATE`` / ``DROP`` table:
     .. code-block:: python
 
         table = Rate.__table__
-        table.create()
-        another_table.create()
+        table.create(engine)
+        another_table.create(engine)
 
-        another_table.drop()
-        table.drop()
+        another_table.drop(engine)
+        table.drop(engine)
 
 Query method chaining
 ---------------------
@@ -749,26 +743,27 @@ Many other SQLAlchemy features are supported out of the box. UNION ALL example:
 
     .. code-block:: python
 
-        from sqlalchemy import union_all
+        from sqlalchemy import select, union_all
 
-        select_rate = session.query(
+        select_rate = select(
             Rate.day.label('date'),
             Rate.value.label('x')
         )
-        select_another_rate = session.query(
+        select_another_rate = select(
             another_table.c.day.label('date'),
             another_table.c.value.label('x')
         )
 
-        union_all(select_rate, select_another_rate) \
-            .execute() \
-            .fetchone()
+        stmt = union_all(select_rate, select_another_rate)
+        row = session.execute(stmt).first()
 
 
 SELECT extensions
 -----------------
 
-Dialect supports some ClickHouse extensions for ``SELECT`` query.
+Use ``select`` from ``clickhouse_sqlalchemy`` for ClickHouse-specific
+``SELECT`` methods, or use ``session.query()`` with a session created by
+``make_session()``.
 
 SAMPLE
 ++++++
@@ -781,7 +776,9 @@ or
 
     .. code-block:: python
 
-        select([table.c.x]).sample(0.1)
+        from clickhouse_sqlalchemy import select
+
+        select(table.c.x).sample(0.1)
 
 becomes
 
@@ -801,7 +798,7 @@ or
 
     .. code-block:: python
 
-        select([table.c.x]).order_by(table.c.x) \
+        select(table.c.x).order_by(table.c.x) \
             .limit_by([table.c.x], offset=1, limit=2)
 
 becomes
@@ -862,7 +859,7 @@ or
 
     .. code-block:: python
 
-        select([t1.c.x, t2.c.x]).join(
+        select(t1.c.x, t2.c.x).join(
             t2,
             t1.c.x == t2.c.y,
             type='inner',
@@ -899,15 +896,17 @@ becomes
 ARRAY JOIN
 ++++++++++
 
+For a table with an array column named ``arr``:
+
     .. code-block:: python
 
-        session.query(...).array_join(...)
+        session.query(table.c.arr).array_join(table.c.arr)
 
 or
 
     .. code-block:: python
 
-        select([...]).array_join(...)
+        select(table.c.arr).array_join(table.c.arr)
 
 becomes
 
@@ -928,9 +927,9 @@ or
 
     .. code-block:: python
 
-        select([table.c.x]).group_by(table.c.x).with_cube()
-        select([table.c.x]).group_by(table.c.x).with_rollup()
-        select([table.c.x]).group_by(table.c.x).with_totals()
+        select(table.c.x).group_by(table.c.x).with_cube()
+        select(table.c.x).group_by(table.c.x).with_rollup()
+        select(table.c.x).group_by(table.c.x).with_totals()
 
 becomes (respectively)
 
@@ -953,7 +952,7 @@ or
 
     .. code-block:: python
 
-        select([table.c.x]).final().group_by(table.c.x)
+        select(table.c.x).final().group_by(table.c.x)
 
 becomes
 
