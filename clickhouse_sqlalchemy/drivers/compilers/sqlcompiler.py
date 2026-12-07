@@ -4,6 +4,7 @@ from sqlalchemy import exc, literal_column
 from sqlalchemy.sql import compiler, elements, COLLECT_CARTESIAN_PRODUCTS, \
     WARN_LINTING, crud
 from sqlalchemy.sql import sqltypes, type_api
+from sqlalchemy.sql.selectable import FromGrouping, Join
 from sqlalchemy.util import inspect_getfullargspec
 
 import clickhouse_sqlalchemy.sql.functions  # noqa:F401
@@ -151,8 +152,23 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
         else:
             return column
 
-    def visit_join(self, join, asfrom=False, **kwargs):
-        text = join.left._compiler_dispatch(self, asfrom=True, **kwargs)
+    def _render_from(self, from_, source_select=None, **kwargs):
+        if source_select is not None and isinstance(
+            from_, (Join, FromGrouping)
+        ):
+            return from_._compiler_dispatch(
+                self, asfrom=True, source_select=source_select, **kwargs
+            )
+
+        text = from_._compiler_dispatch(self, asfrom=True, **kwargs)
+        if source_select is not None:
+            text += self._source_modifiers(source_select, **kwargs)
+        return text
+
+    def visit_join(self, join, asfrom=False, source_select=None, **kwargs):
+        # Only the leftmost source (not the ON clause or right source) gets
+        # the enclosing SELECT's table modifiers.
+        text = self._render_from(join.left, source_select, **kwargs)
 
         if text[0] == '(' and text[-1] == ')':
             text = text[1:-1]
@@ -274,46 +290,20 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
         if froms:
             text += " \nFROM "
 
+            from_kwargs = dict(kwargs, from_linter=from_linter)
             if select._hints:
-                text += ", ".join(
-                    [
-                        f._compiler_dispatch(
-                            self,
-                            asfrom=True,
-                            fromhints=byfrom,
-                            from_linter=from_linter,
-                            **kwargs
-                        )
-                        for f in froms
-                    ]
-                )
-            else:
-                text += ", ".join(
-                    [
-                        f._compiler_dispatch(
-                            self,
-                            asfrom=True,
-                            from_linter=from_linter,
-                            **kwargs
-                        )
-                        for f in froms
-                    ]
-                )
+                from_kwargs['fromhints'] = byfrom
+            text += ", ".join(
+                self._render_from(f, select if i == 0 else None, **from_kwargs)
+                for i, f in enumerate(froms)
+            )
         else:
-            text += self.default_from()
-
-        sample_clause = getattr(select, '_sample_clause', None)
-
-        if sample_clause is not None:
-            text += self.sample_clause(select, **kwargs)
+            text += self.default_from() + self._source_modifiers(
+                select, **kwargs
+            )
 
         if getattr(select, '_array_join', None) is not None:
             text += select._array_join._compiler_dispatch(self, **kwargs)
-
-        final_clause = getattr(select, '_final_clause', None)
-
-        if final_clause is not None:
-            text += self.final_clause()
 
         if select._where_criteria:
             t = self._generate_delimited_and_list(
@@ -349,6 +339,14 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
         if select._for_update_arg is not None:
             text += self.for_update_clause(select, **kwargs)
 
+        return text
+
+    def _source_modifiers(self, select, **kw):
+        text = ''
+        if getattr(select, '_final_clause', None) is not None:
+            text += self.final_clause()
+        if getattr(select, '_sample_clause', None) is not None:
+            text += self.sample_clause(select, **kw)
         return text
 
     def sample_clause(self, select, **kw):
