@@ -82,6 +82,7 @@ ischema_names = {
     'IntervalQuarter': types.IntervalQuarter,
     'Nothing': types.Nothing,
     'Null': types.Null,
+    'JSON': types.JSON,
     'Object(\'json\')': types.JSON,
     '_array': types.Array,
     '_nullable': types.Nullable,
@@ -474,6 +475,8 @@ class ClickHouseDialect(default.DefaultDialect):
         elif spec.startswith('DateTime'):
             coltype = self.ischema_names['DateTime']
             return coltype(*self._parse_detetime_params(spec))
+        elif spec.startswith('JSON(') and spec.endswith(')'):
+            return self.ischema_names['JSON']
         else:
             try:
                 return self.ischema_names[spec]
