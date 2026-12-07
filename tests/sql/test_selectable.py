@@ -99,6 +99,38 @@ class SamplePlacementTestCase(CompilationTestCase):
                 )
 
 
+class PrewhereCompilationTestCase(CompilationTestCase):
+    def test_prewhere_accumulates_before_where_after_final(self):
+        source = table('t1', column('x'))
+        base = select(source.c.x).where(source.c.x != bindparam('excluded'))
+        statement = base.final().prewhere(
+            (source.c.x == 0) | (source.c.x >= bindparam('lower')),
+            source.c.x < bindparam('upper'),
+        ).prewhere(source.c.x != 2).params(excluded=3, lower=1, upper=5)
+        self.assertEqual(
+            self.compile(statement, literal_binds=True),
+            'SELECT t1.x FROM t1 FINAL '
+            'PREWHERE (t1.x = 0 OR t1.x >= 1) AND t1.x < 5 AND t1.x != 2 '
+            'WHERE t1.x != 3',
+        )
+        self.assertEqual(
+            self.compile(base.prewhere()),
+            'SELECT t1.x FROM t1 WHERE t1.x != %(excluded)s',
+        )
+
+    def test_prewhere_infers_from_and_accepts_expanding_bind(self):
+        source = table('t1', column('x'))
+        statement = select(literal_column('1')).prewhere(
+            source.c.x.in_(bindparam('ids', expanding=True))
+        ).params(ids=[1, 2])
+        compiled = self._compile(statement, render_postcompile=True)
+        self.assertEqual(
+            self.strip_spaces.sub('', str(compiled)),
+            'SELECT 1 FROM t1 PREWHERE t1.x IN (%(ids_1)s, %(ids_2)s)',
+        )
+        self.assertEqual(compiled.params, {'ids_1': 1, 'ids_2': 2})
+
+
 class WithFillCompilationTestCase(CompilationTestCase):
     def test_with_fill_orders_multiple_keys_and_aliases(self):
         source = table('t1', column('g'), column('x'), column('tie'))
