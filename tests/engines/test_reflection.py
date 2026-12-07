@@ -83,6 +83,18 @@ def test_reflected_replicated_engine_defaults(engine_cls, params):
     assert 'ORDER BY id' in ddl
 
 
+def test_reflected_replicated_engine_requires_replica_pair():
+    table = Table('events', MetaData(), Column('id', types.UInt64))
+    engine_full = "ReplicatedMergeTree('/only/path') ORDER BY id"
+
+    with pytest.raises(
+        ValueError, match='^table_path and replica_name must be set together$'
+    ):
+        engines.ReplicatedMergeTree.reflect(
+            table, engine_full, sorting_key='id'
+        )
+
+
 @with_native_and_http_sessions
 class EngineReflectionTestCase(BaseTestCase):
     required_server_version = (18, 16, 0)
