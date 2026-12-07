@@ -37,9 +37,13 @@ class Select(StandardSelect):
             target = eager_adapter.selectable.element
 
         if target is not statement:
+            target._with_cube = statement._with_cube
+            target._with_rollup = statement._with_rollup
+            target._with_totals = statement._with_totals
             target._final_clause = statement._final_clause
             target._sample_clause = statement._sample_clause
             target._limit_by_clause = statement._limit_by_clause
+            target._array_join = statement._array_join
         return state
 
     def _gen_cache_key(self, anon_map, bindparams):

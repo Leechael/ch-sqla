@@ -3,10 +3,11 @@ from unittest import TestCase, mock
 from sqlalchemy import (
     Column, ForeignKey, MetaData, exc, func, literal, select, tuple_,
 )
-from sqlalchemy.orm import joinedload, registry, relationship
+from sqlalchemy.orm import aliased, joinedload, registry, relationship
 
 from clickhouse_sqlalchemy import make_session, types, Table, engines
 from clickhouse_sqlalchemy import select as clickhouse_select
+from clickhouse_sqlalchemy.drivers.native.base import dialect as native_dialect
 from clickhouse_sqlalchemy.ext.clauses import Lambda
 from tests.session import system_native_session
 from tests.testcase import NativeSessionTestCase, CompilationTestCase
@@ -341,6 +342,87 @@ class SelectTestCase(CompilationTestCase):
             "x -> x LIKE '%%World%%', ['Hello', 'abc World']"
             ") AS test"
         )
+
+
+class CoreORMModifierCompilationTestCase(TestCase):
+    @staticmethod
+    def _compile_sql(statement):
+        compiled = statement.compile(
+            dialect=native_dialect(), compile_kwargs={'literal_binds': True}
+        )
+        return ' '.join(str(compiled).split())
+
+    def setUp(self):
+        self.table = Table(
+            't1', MetaData(),
+            Column('x', types.Int32, primary_key=True),
+            Column('items', types.Array(types.Int32)),
+            engines.Memory(),
+        )
+        self.mapper_registry = registry()
+        self.addCleanup(self.mapper_registry.dispose)
+
+        class Model:
+            pass
+
+        self.mapper = self.mapper_registry.map_imperatively(Model, self.table)
+        self.model = Model
+
+    def test_array_join_preserves_aliased_mapped_entity(self):
+        model = aliased(self.model, name='m')
+        stmt = clickhouse_select(model)
+        for add_join, keyword in (
+            (stmt.array_join, 'ARRAY JOIN'),
+            (stmt.left_array_join, 'LEFT ARRAY JOIN'),
+        ):
+            with self.subTest(keyword=keyword):
+                self.assertEqual(
+                    self._compile_sql(add_join(model.items)),
+                    f'SELECT m.x, m.items FROM t1 AS m {keyword} m.items',
+                )
+        self.assertEqual(
+            self._compile_sql(stmt), 'SELECT m.x, m.items FROM t1 AS m'
+        )
+
+    def test_group_by_modifiers_preserve_aliased_mapped_attribute(self):
+        model = aliased(self.model, name='m')
+        stmt = clickhouse_select(model.x).group_by(model.x)
+        for modified, suffix in (
+            (stmt.with_cube(), 'WITH CUBE'),
+            (stmt.with_rollup(), 'WITH ROLLUP'),
+            (stmt.with_totals(), 'WITH TOTALS'),
+        ):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(
+                    self._compile_sql(modified),
+                    f'SELECT m.x FROM t1 AS m GROUP BY m.x {suffix}',
+                )
+
+    def test_array_join_and_group_by_modifiers_target_eager_inner_select(self):
+        child_table = Table(
+            'child', self.table.metadata,
+            Column('id', types.Int32, primary_key=True),
+            Column('parent_id', types.Int32, ForeignKey(self.table.c.x)),
+            engines.Memory(),
+        )
+
+        class Child:
+            pass
+
+        self.mapper_registry.map_imperatively(Child, child_table)
+        self.mapper.add_property('children', relationship(Child))
+        model = self.model
+        stmt = clickhouse_select(model).array_join(model.items).group_by(
+            model.x, model.items
+        ).with_totals().options(joinedload(model.children)).limit(5)
+        sql = self._compile_sql(stmt)
+        self.assertIn(
+            'FROM t1 ARRAY JOIN t1.items GROUP BY t1.x, t1.items '
+            'WITH TOTALS LIMIT 5) AS anon_1 LEFT OUTER JOIN child',
+            sql,
+        )
+        self.assertEqual(sql.count('ARRAY JOIN'), 1)
+        self.assertEqual(sql.count('WITH TOTALS'), 1)
 
 
 class QueryModifierCacheTestCase(TestCase):
