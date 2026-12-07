@@ -8,16 +8,25 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
+import pytest
 from requests import Session
 from responses import RequestsMock, mock
-from sqlalchemy import Column, func
+from sqlalchemy import Column, create_engine, func, text
 from sqlalchemy.engine import make_url
 
 from clickhouse_sqlalchemy import types, Table
 from clickhouse_sqlalchemy.drivers.http.base import ClickHouseDialect_http
 from clickhouse_sqlalchemy.drivers.http.connector import connect
 from clickhouse_sqlalchemy.exceptions import DatabaseException
+from tests.config import system_http_uri
 from tests.testcase import HttpSessionTestCase
+
+try:
+    import pendulum
+except ImportError:
+    pendulum = None
+else:
+    from clickhouse_sqlalchemy.types.pendulum import PendulumDateTime64
 
 
 class HTTPAuthTestCase(TestCase):
@@ -188,6 +197,42 @@ class ResultFormatTestCase(TestCase):
                     with self.assertRaisesRegex(ValueError, 'ClickHouse Bool'):
                         self.cursor.execute('SELECT b')
 
+    def test_parse_datetime64_precisions(self):
+        for precision, microsecond in enumerate((
+            0, 100000, 120000, 123000, 123400, 123450, 123456,
+            123456, 123456, 123456,
+        )):
+            with self.subTest(precision=precision), RequestsMock() as mocker:
+                type_ = f"DateTime64({precision}, 'UTC')"
+                value = '2024-01-15 10:30:00'
+                if precision:
+                    value += '.' + '123456789'[:precision]
+                mocker.post(
+                    self.url,
+                    body=(
+                        f'dt\tn\n{type_}\tNullable({type_})\n'
+                        f'{value}\t{value}\n{value}\t\\N\n'
+                    ),
+                )
+                self.cursor.execute('SELECT dt, n')
+                expected = datetime(2024, 1, 15, 10, 30, 0, microsecond)
+                self.assertEqual(self.cursor.fetchall(), [
+                    [expected, expected], [expected, None],
+                ])
+
+    def test_rejects_malformed_datetime_values(self):
+        for type_, fraction in (
+            ('DateTime64(9)', '1234567Z'),
+            ('DateTime64(9)', '1234567890'),
+            ('DateTime', '123456789'),
+        ):
+            case = self.subTest(type_=type_, fraction=fraction)
+            with case, RequestsMock() as mocker:
+                body = f'dt\n{type_}\n2024-01-15 10:30:00.{fraction}\n'
+                mocker.post(self.url, body=body)
+                with self.assertRaises(ValueError):
+                    self.cursor.execute('SELECT dt')
+
     def test_rejects_headerless_tsv(self):
         for second_row in ('UInt8', '\\N'):
             with self.subTest(second_row=second_row), RequestsMock() as mocker:
@@ -254,6 +299,50 @@ class ResultFormatTestCase(TestCase):
         self.cursor.execute('SELECT 42 AS n WHERE 0')
         self.assertEqual(self.cursor.description[0][:2], ('n', 'UInt8'))
         self.assertEqual(self.cursor.fetchall(), [])
+
+
+@pytest.mark.parametrize('use_pendulum', (
+    False,
+    pytest.param(True, marks=pytest.mark.skipif(
+        pendulum is None, reason='Pendulum is not installed',
+    )),
+), ids=('datetime', 'pendulum'))
+def test_datetime64_select(use_pendulum):
+    type_ = PendulumDateTime64 if use_pendulum else types.DateTime64
+    statement = text("""
+        SELECT
+            toDateTime64('1969-12-31 23:59:59.999999999', 9, 'UTC') AS before,
+            toDateTime64('2024-01-15 10:30:00.123456789', 9, 'Europe/Moscow')
+                AS after,
+            toDateTime64('2024-01-15 10:30:00.654321', 6, 'Europe/Moscow')
+                AS exact,
+            CAST(NULL AS Nullable(DateTime64(9))) AS missing
+    """).columns(
+        before=type_(9, 'UTC'), after=type_(9, 'Europe/Moscow'),
+        exact=type_(6, 'Europe/Moscow'), missing=type_(9),
+    )
+    with Session() as session:
+        engine = create_engine(system_http_uri, connect_args={
+            'http_session': session,
+        })
+        try:
+            with engine.connect() as connection:
+                row = connection.execute(statement).one()
+        finally:
+            engine.dispose()
+
+    expected = (
+        datetime(1969, 12, 31, 23, 59, 59, 999999),
+        datetime(2024, 1, 15, 10, 30, 0, 123456),
+        datetime(2024, 1, 15, 10, 30, 0, 654321),
+    )
+    value_type = pendulum.DateTime if use_pendulum else datetime
+    tzinfo = pendulum.UTC if use_pendulum else None
+    for value, timestamp in zip(row[:3], expected):
+        assert type(value) is value_type
+        assert value == timestamp.replace(tzinfo=tzinfo)
+        assert value.tzinfo == tzinfo
+    assert row.missing is None
 
 
 class TransportCase(HttpSessionTestCase):

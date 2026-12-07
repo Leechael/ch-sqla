@@ -44,6 +44,14 @@ def datetime_converter(x):
         return datetime.strptime(x, '%Y-%m-%d %H:%M:%S')
 
 
+def datetime64_converter(x):
+    """Keep the first six fractional digits without rounding the wall time."""
+    seconds, separator, fraction = x.partition('.')
+    if 6 < len(fraction) <= 9 and fraction.isascii() and fraction.isdecimal():
+        x = seconds + separator + fraction[:6]
+    return datetime_converter(x)
+
+
 def nullable_converter(subtype_str, x):
     if x is None:
         return None
@@ -75,7 +83,7 @@ converters = {
     'Decimal': Decimal,
     'Date': date_converter,
     'DateTime': datetime_converter,
-    'DateTime64': datetime_converter,
+    'DateTime64': datetime64_converter,
     'IPv4': IPv4Address,
     'IPv6': IPv6Address,
     'Nullable': nullable_converter,
