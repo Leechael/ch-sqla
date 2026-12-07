@@ -10,6 +10,7 @@ from sqlalchemy.util import inspect_getfullargspec
 import clickhouse_sqlalchemy.sql.functions  # noqa:F401
 
 from ... import types
+from ...ext.clauses import _Prewhere
 
 
 class ClickHouseSQLCompiler(compiler.SQLCompiler):
@@ -315,11 +316,23 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
             text += select._array_join._compiler_dispatch(self, **kwargs)
 
         if select._where_criteria:
-            t = self._generate_delimited_and_list(
-                select._where_criteria, from_linter=from_linter, **kwargs
-            )
-            if t:
-                text += " \nWHERE " + t
+            # Keep PREWHERE in the filter tree through FROM inference and ORM
+            # adaptation, then split it from WHERE for SQL rendering.
+            prewhere, where = [], []
+            for criterion in select._where_criteria:
+                if isinstance(criterion, _Prewhere):
+                    prewhere.append(criterion.element)
+                else:
+                    where.append(criterion)
+            for keyword, criteria in (
+                ('PREWHERE', prewhere), ('WHERE', where),
+            ):
+                if criteria:
+                    predicate = self._generate_delimited_and_list(
+                        criteria, from_linter=from_linter, **kwargs
+                    )
+                    if predicate:
+                        text += f" \n{keyword} {predicate}"
 
         if warn_linting:
             from_linter.warn()

@@ -9,6 +9,7 @@ from ..ext.clauses import (
     ArrayJoin,
     LeftArrayJoin,
     LimitByClause,
+    _Prewhere,
     sample_clause,
 )
 from ..sql.selectable import Select
@@ -136,6 +137,10 @@ class Query(BaseQuery):
     def sample(self, sample):
         self._sample = sample
         return self
+
+    def prewhere(self, *criteria):
+        """Return a new query with PREWHERE filters joined by AND."""
+        return self.filter(*(_Prewhere(criterion) for criterion in criteria))
 
     @_generative
     def limit_by(self, by_clauses, limit, offset=None):

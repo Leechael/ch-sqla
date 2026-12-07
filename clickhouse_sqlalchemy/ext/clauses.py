@@ -1,5 +1,5 @@
 from sqlalchemy import exc
-from sqlalchemy.sql import coercions, roles, type_api
+from sqlalchemy.sql import coercions, roles, sqltypes, type_api
 from sqlalchemy.sql.elements import (
     BindParameter,
     ColumnElement,
@@ -42,6 +42,24 @@ class LimitByClause:
 
     def __bool__(self):
         return bool(self.by_clauses.clauses)
+
+
+class _Prewhere(ColumnElement):
+    """Mark a filter while retaining SQLAlchemy's expression traversal."""
+
+    __visit_name__ = 'prewhere'
+    type = sqltypes.BOOLEANTYPE
+    _traverse_internals = [
+        ('element', InternalTraversal.dp_clauseelement),
+    ]
+
+    def __init__(self, criterion):
+        self.element = coercions.expect(roles.WhereHavingRole, criterion)
+        self._propagate_attrs = self.element._propagate_attrs
+
+    @property
+    def _from_objects(self):
+        return self.element._from_objects
 
 
 class WithFill(_label_reference):
