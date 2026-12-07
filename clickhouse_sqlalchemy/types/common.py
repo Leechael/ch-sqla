@@ -1,4 +1,7 @@
+import enum
+import re
 from collections.abc import Mapping
+from itertools import count
 from typing import Type, Union
 
 from sqlalchemy import types
@@ -206,6 +209,14 @@ class DateTime64(DateTime, ClickHouseTypeEngine):
         super(DateTime64, self).__init__(timezone=timezone)
 
 
+class _ReflectedEnumLabels:
+    def __init__(self, options):
+        self.options = tuple(options.items())
+
+    def __call__(self, enum_class):
+        return [label for label, _ in self.options]
+
+
 class Enum(types.Enum, ClickHouseTypeEngine):
     __visit_name__ = 'enum'
     native_enum = True
@@ -215,6 +226,29 @@ class Enum(types.Enum, ClickHouseTypeEngine):
             enums = kw.get('_enums', ())  # passed as keyword
 
         super(Enum, self).__init__(*enums, **kw, convert_unicode=False)
+
+    @classmethod
+    def _from_reflection(cls, name, options):
+        members = {}
+        suffix = count()
+        for label, value in options.items():
+            member = label
+            # Python reserves _sunder_ and __dunder__ names, but not _ or __.
+            if label in ('', 'mro') or re.fullmatch(
+                r'(_{1,2})[^_](?:.*[^_])?\1', label, re.DOTALL
+            ):
+                member = f'_ch_enum_{next(suffix)}'
+                while member in options:
+                    member = f'_ch_enum_{next(suffix)}'
+            members[member] = value
+
+        enum_class = enum.Enum(f'{name}_enum', members)
+        # Keep SQLAlchemy's bind/result lookup on database labels, not
+        # generated Python names. Carry the same mapping through type copies.
+        labels = None
+        if members.keys() != options.keys():
+            labels = _ReflectedEnumLabels(options)
+        return cls(enum_class, values_callable=labels)
 
 
 class Enum8(Enum):

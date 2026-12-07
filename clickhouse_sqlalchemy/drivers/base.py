@@ -1,4 +1,3 @@
-import enum
 import re
 import weakref
 from collections.abc import Mapping
@@ -480,8 +479,7 @@ class ClickHouseDialect(default.DefaultDialect):
             if not options:
                 return sqltypes.NullType
 
-            type_enum = enum.Enum('%s_enum' % name, options)
-            return lambda: coltype(type_enum)
+            return coltype._from_reflection(name, options)
 
         elif spec.startswith('Decimal'):
             if spec.startswith('Decimal32'):

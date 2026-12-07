@@ -6,6 +6,7 @@ from asynch.errors import ServerException as AsynchServerException
 from clickhouse_driver.errors import NetworkError, ServerException
 from requests.exceptions import ConnectionError
 from sqlalchemy import Column, exc, func, inspect, text, types as sa_types
+from sqlalchemy.sql.type_api import to_instance
 
 from clickhouse_sqlalchemy import types, engines, Table
 from clickhouse_sqlalchemy.drivers.base import ClickHouseDialect
@@ -115,6 +116,75 @@ def test_describe_preserves_non_server_errors(failing_describe, error):
         dialect.get_columns(None, 'existing_table')
 
     assert caught.value is error
+
+
+@pytest.mark.parametrize('enum_type, multiplier', [
+    (types.Enum8, 1), (types.Enum16, 256),
+])
+@pytest.mark.parametrize('labels', [
+    ('first', 'second'),
+    ('', 'mro', '_', '__', '_ch_enum_0', '_ch_enum_1', "quote'",
+     'back\\slash'),
+    ('first', '__doc__'),
+    ('first', '_ignore_'),
+], ids=['ordinary', 'collisions', 'dunder', 'sunder'])
+def test_reflected_enum_labels(monkeypatch, enum_type, multiplier, labels):
+    values = [(i - 1) * multiplier for i in range(len(labels))]
+    escaped = {"quote'": r"quote\'", 'back\\slash': r'back\\slash'}
+    options = ', '.join(
+        "'{}' = {}".format(escaped.get(label, label), value)
+        for label, value in zip(labels, values)
+    )
+    spec = f'{enum_type.__name__}({options})'
+    row = SimpleNamespace(
+        name='status', type=spec, default_type='', default_expression='',
+    )
+    dialect = ClickHouseDialect()
+    monkeypatch.setattr(dialect, '_execute', lambda *_: [row])
+
+    reflected = to_instance(dialect.get_columns(None, 'example')[0]['type'])
+    assert isinstance(reflected, enum_type)
+    assert reflected.enum_class.__name__ == 'status_enum'
+    assert list(reflected.enum_class) == [
+        reflected.enum_class(value) for value in values
+    ]
+    for label, value in zip(labels, values):
+        if label not in ('', 'mro', '_ignore_', '__doc__'):
+            assert reflected.enum_class[label].value == value
+
+    for column_type in (
+        reflected, reflected.copy(), reflected.dialect_impl(dialect),
+    ):
+        assert column_type.enums == list(labels)
+        assert column_type.compile(dialect=dialect) == spec
+        bind = column_type.bind_processor(dialect)
+        read = column_type.result_processor(dialect, None)
+        for label, value in zip(labels, values):
+            member = column_type.enum_class(value)
+            assert read(label) is member
+            assert bind(member) == label
+            assert bind(label) == label
+        assert bind(None) is None
+        assert read(None) is None
+
+
+@pytest.mark.parametrize('enum_type, multiplier', [
+    (types.Enum8, 1), (types.Enum16, 256),
+])
+def test_user_enum_member_processing(enum_type, multiplier):
+    choices = enum.Enum('Choice', {'first': -multiplier, 'second': multiplier})
+    column_type = enum_type(choices)
+    dialect = ClickHouseDialect()
+    assert column_type.enum_class is choices
+    assert column_type.compile(dialect=dialect) == (
+        f"{enum_type.__name__}('first' = {-multiplier}, "
+        f"'second' = {multiplier})"
+    )
+    bind = column_type._cached_bind_processor(dialect)
+    read = column_type._cached_result_processor(dialect, None)
+    for member in choices:
+        assert bind(member) == member.name
+        assert read(member.name) is member
 
 
 @with_native_and_http_sessions

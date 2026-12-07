@@ -2,6 +2,8 @@ from sqlalchemy import exc
 from sqlalchemy.sql import compiler, type_api
 from sqlalchemy.sql.ddl import CreateColumn
 
+from ...types.common import _ReflectedEnumLabels
+
 
 class ClickHouseTypeCompiler(compiler.GenericTypeCompiler):
     def visit_string(self, type_, **kw):
@@ -158,10 +160,16 @@ class ClickHouseTypeCompiler(compiler.GenericTypeCompiler):
         return 'Nested(%s)' % ', '.join(cols_create)
 
     def _render_enum(self, db_type, type_, **kw):
-        choices = (
-            "'%s' = %d" %
-            (x.name.replace("'", r"\'"), x.value) for x in type_.enum_class
-        )
+        if isinstance(type_.values_callable, _ReflectedEnumLabels):
+            options = type_.values_callable.options
+        else:
+            options = (
+                (member.name, member.value) for member in type_.enum_class
+            )
+        choices = []
+        for label, value in options:
+            label = label.replace('\\', r'\\').replace("'", r"\'")
+            choices.append("'%s' = %d" % (label, value))
         return '%s(%s)' % (db_type, ', '.join(choices))
 
     def visit_enum(self, type_, **kw):
