@@ -1,10 +1,120 @@
 import enum
-from sqlalchemy import Column, func, inspect, types as sa_types
+from types import SimpleNamespace
+
+import pytest
+from asynch.errors import ServerException as AsynchServerException
+from clickhouse_driver.errors import NetworkError, ServerException
+from requests.exceptions import ConnectionError
+from sqlalchemy import Column, exc, func, inspect, text, types as sa_types
 
 from clickhouse_sqlalchemy import types, engines, Table
+from clickhouse_sqlalchemy.drivers.base import ClickHouseDialect
+from clickhouse_sqlalchemy.drivers.http.exceptions import HTTPException
+from clickhouse_sqlalchemy.exceptions import DatabaseException
 
 from tests.testcase import BaseTestCase
 from tests.util import require_server_version, with_native_and_http_sessions
+
+
+def _http_error(body, status):
+    orig = HTTPException(body)
+    orig.code = status
+    return DatabaseException(orig)
+
+
+@pytest.fixture(params=['http', 'native', 'native-stream', 'asynch'])
+def describe_error(request):
+    def error(code):
+        message = 'Code: {}. DB::Exception: DESCRIBE failed'.format(code)
+        if request.param == 'http':
+            return _http_error(message, 404 if code in (60, 81) else 500)
+        if request.param == 'native-stream':
+            return ServerException(message, code=code)
+        if request.param == 'native':
+            return DatabaseException(ServerException(message, code=code))
+        return exc.DBAPIError.instance(
+            'DESCRIBE TABLE missing', {},
+            AsynchServerException(message, code=code), AsynchServerException,
+        )
+
+    return error
+
+
+@pytest.fixture(params=[False, True], ids=['execute', 'iterate'])
+def failing_describe(monkeypatch, request):
+    def dialect_with_error(error):
+        dialect = ClickHouseDialect()
+
+        def rows():
+            yield SimpleNamespace(
+                name='x', type='UInt8', default_type='', default_expression='',
+            )
+            raise error
+
+        def execute(connection, statement):
+            if request.param:
+                return rows()
+            raise error
+
+        monkeypatch.setattr(dialect, '_execute', execute)
+        return dialect
+
+    return dialect_with_error
+
+
+@pytest.mark.parametrize('schema,code', [(None, 60), ('missing_schema', 81)])
+def test_describe_missing_table(
+    failing_describe, describe_error, schema, code,
+):
+    error = describe_error(code)
+    dialect = failing_describe(error)
+
+    with pytest.raises(exc.NoSuchTableError) as caught:
+        dialect.get_columns(None, 'missing_table', schema=schema)
+
+    expected = 'missing_schema.missing_table' if schema else 'missing_table'
+    assert caught.value.args == (expected,)
+    assert caught.value.__cause__ is error
+
+
+@pytest.mark.parametrize(
+    'code', [62, 497, 516], ids=['syntax', 'grant', 'auth'],
+)
+def test_describe_preserves_other_server_errors(
+    failing_describe, describe_error, code,
+):
+    error = describe_error(code)
+    dialect = failing_describe(error)
+
+    with pytest.raises(type(error)) as caught:
+        dialect.get_columns(None, 'existing_table')
+
+    assert caught.value is error
+
+
+def test_describe_preserves_subquery_error(failing_describe, describe_error):
+    error = describe_error(60)
+    dialect = failing_describe(error)
+
+    with pytest.raises(type(error)) as caught:
+        dialect.get_columns(None, text('(SELECT * FROM missing_table)'))
+
+    assert caught.value is error
+
+
+@pytest.mark.parametrize('error', [
+    _http_error('Not found: Code: 60. DB::Exception: missing_table', 404),
+    ConnectionError('connection failed'),
+    DatabaseException(NetworkError('connection failed')),
+    ValueError('malformed response'),
+])
+def test_describe_preserves_non_server_errors(failing_describe, error):
+    dialect = failing_describe(error)
+
+    with pytest.raises(type(error)) as caught:
+        dialect.get_columns(None, 'existing_table')
+
+    assert caught.value is error
 
 
 @with_native_and_http_sessions
