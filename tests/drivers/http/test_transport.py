@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from requests import Session
@@ -137,6 +138,103 @@ class HTTPAuthTestCase(TestCase):
                 self.session.auth = ('session-user', 'dummy-key')
                 self.assert_basic_auth(self.request_headers(),
                                        b'session-user:dummy-key')
+
+
+class HTTPSessionQueryTestCase(TestCase):
+    dsn = 'clickhouse+http://clickhouse.invalid/default'
+    url = 'http://clickhouse.invalid:8123/'
+
+    def setUp(self):
+        self.http = Session()
+        self.http.trust_env = False
+        self.addCleanup(self.http.close)
+
+    def make_engine(self, query, **connect_args):
+        engine = create_engine(
+            self.dsn + query,
+            connect_args={'http_session': self.http, **connect_args},
+        )
+        self.addCleanup(engine.dispose)
+        engine.dialect.initialize = lambda connection: None
+        return engine
+
+    def request_params(self):
+        return [
+            parse_qs(urlsplit(call.request.url).query, keep_blank_values=True)
+            for call in mock.calls
+        ]
+
+    @mock.activate
+    def test_dsn_session_ids_are_isolated_with_shared_http_session(self):
+        first = self.make_engine(
+            '?session_id=one%20%26%20two&unknown_option=ignored&timeout=3',
+        )
+        second = self.make_engine('?session_id=another')
+        no_session = self.make_engine('')
+        mock.post(self.url, body='n\nUInt8\n1\n')
+
+        transports = []
+        for engine in (first, second, no_session, first):
+            with engine.connect() as connection:
+                transport = connection.connection.dbapi_connection.transport
+                transports.append(transport)
+                self.assertIs(transport.http, self.http)
+                self.assertEqual(
+                    connection.exec_driver_sql('SELECT 1').scalar_one(), 1,
+                )
+
+        self.assertIs(transports[0], transports[3])
+        params = self.request_params()
+        self.assertEqual([p.get('session_id') for p in params], [
+            ['one & two'], ['another'], None, ['one & two'],
+        ])
+        self.assertNotIn('unknown_option', params[0])
+        self.assertNotIn('timeout', params[0])
+
+    @mock.activate
+    def test_connect_args_and_request_params_override_dsn_session_id(self):
+        engine = self.make_engine('?session_id=dsn', session_id='connect-arg')
+        mock.post(self.url, body='1\n')
+
+        with engine.connect() as connection:
+            transport = connection.connection.dbapi_connection.transport
+            transport.raw('SELECT 1')
+            transport.raw('SELECT 1', params={'session_id': 'request'})
+            transport.raw('SELECT 1')
+
+        params = self.request_params()
+        self.assertEqual([p.get('session_id') for p in params], [
+            ['connect-arg'], ['request'], ['connect-arg'],
+        ])
+
+    @mock.activate
+    def test_ch_settings_precedence_and_request_params_isolation(self):
+        settings = {'session_id': 'settings', 'max_threads': 2}
+        configured = self.make_engine('?session_id=dsn', ch_settings=settings)
+        no_session = self.make_engine('')
+        with_session = self.make_engine('?session_id=other')
+        mock.post(self.url, body='1\n')
+
+        request_params = {'max_threads': 8}
+        for engine in (configured, with_session, no_session):
+            with engine.connect() as connection:
+                transport = connection.connection.dbapi_connection.transport
+                transport.raw('SELECT 1', params=request_params)
+        with configured.connect() as connection:
+            transport = connection.connection.dbapi_connection.transport
+            transport.raw('SELECT 1', params={'session_id': 'request'})
+
+        params = self.request_params()
+        self.assertEqual([p.get('session_id') for p in params], [
+            ['settings'], ['other'], None, ['settings'],
+        ])
+        self.assertEqual([p['max_threads'] for p in params], [
+            ['2'], ['8'], ['8'], ['2'],
+        ])
+        self.assertEqual(request_params, {'max_threads': 8})
+        self.assertEqual(settings, {
+            'session_id': 'settings', 'max_threads': 2,
+        })
 
 
 class ResultFormatTestCase(TestCase):

@@ -114,11 +114,12 @@ class RequestsTransport(object):
     def __init__(
             self,
             db_url, db_name, username, password,
-            timeout=None, ch_settings=None,
-            **kwargs):
+            timeout=None, ch_settings=None, *,
+            session_id=None, **kwargs):
 
         self.db_url = db_url
         self.db_name = db_name
+        self.session_id = session_id
         self.auth = None
         if username is not None or password is not None:
             self.auth = (
@@ -218,7 +219,9 @@ class RequestsTransport(object):
 
     def _send(self, data, params=None, stream=False):
         data = data.encode('utf-8')
-        params = params or {}
+        params = dict(params or {})
+        if self.session_id is not None:
+            params.setdefault('session_id', self.session_id)
         params['database'] = self.db_name
         params.update(self.ch_settings)
 
