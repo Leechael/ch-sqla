@@ -1,7 +1,11 @@
+from io import StringIO
+
 import pytest
 from sqlalchemy import Column, MetaData, func, text
 from sqlalchemy.sql.ddl import CreateTable
+from alembic.operations import Operations
 from alembic.operations.ops import CreateTableOp
+from alembic.runtime.migration import MigrationContext
 
 from clickhouse_sqlalchemy import Table, engines, types
 from clickhouse_sqlalchemy.drivers.base import clickhouse_dialect
@@ -147,6 +151,25 @@ def test_create_table_renders_type_engine_and_cluster_together():
         < rendered.index('clickhouse_cluster')
     )
     assert_migration_python_compiles(rendered)
+
+
+def test_create_table_operation_compiles_clickhouse_engine():
+    output = StringIO()
+    context = MigrationContext.configure(
+        dialect_name='clickhouse',
+        opts={'as_sql': True, 'output_buffer': output}
+    )
+
+    Operations(context).create_table(
+        'events',
+        Column('id', types.UInt64),
+        engines.MergeTree(order_by='id')
+    )
+
+    ddl = output.getvalue()
+    assert 'CREATE TABLE events' in ddl
+    assert 'ENGINE = MergeTree()' in ddl
+    assert 'ORDER BY id' in ddl
 
 
 def test_create_table_renders_if_not_exists():
