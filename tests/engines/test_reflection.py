@@ -1,11 +1,54 @@
 from contextlib import contextmanager
 from unittest.mock import Mock
 
-from sqlalchemy import Column, text, create_engine, inspect
+import pytest
+from sqlalchemy import Column, MetaData, text, create_engine, inspect
+from sqlalchemy.sql.ddl import CreateTable
 
 from clickhouse_sqlalchemy import types, engines, Table, make_session
+from clickhouse_sqlalchemy.drivers.base import clickhouse_dialect
 from tests.testcase import BaseTestCase
 from tests.util import with_native_and_http_sessions
+
+
+@pytest.mark.parametrize('engine_cls,replica_args', [
+    (engines.ReplacingMergeTree, ()),
+    (engines.ReplicatedReplacingMergeTree, ("'/table/path'", "'{replica}'")),
+])
+@pytest.mark.parametrize('column_args,version,is_deleted', [
+    ((), None, None),
+    (('version',), 'version', None),
+    (('version', 'is_deleted'), 'version', 'is_deleted'),
+    (('version', '`was, deleted`'), 'version', 'was, deleted'),
+])
+def test_reflected_replacing_engine_ddl(
+        engine_cls, replica_args, column_args, version, is_deleted):
+    table = Table(
+        'events', MetaData(),
+        Column('id', types.UInt64),
+        Column('version', types.UInt64),
+        Column('is_deleted', types.UInt8),
+        Column('was, deleted', types.UInt8),
+    )
+    engine_call = '{}({})'.format(
+        engine_cls.__name__, ', '.join(replica_args + column_args)
+    )
+    engine = engine_cls.reflect(
+        table, engine_call + ' ORDER BY id', sorting_key='id'
+    )
+    engine._set_parent(table)
+
+    for column_ref, name in [
+        (engine.version_col, version), (engine.is_deleted_col, is_deleted)
+    ]:
+        if name is None:
+            assert column_ref is None
+        else:
+            assert column_ref.get_column() is table.c[name]
+
+    ddl = str(CreateTable(table).compile(dialect=clickhouse_dialect))
+    assert 'ENGINE = ' + engine_call.replace('`', '"') + '\n' in ddl
+    assert 'ORDER BY id' in ddl
 
 
 @with_native_and_http_sessions
@@ -353,7 +396,7 @@ class EngineClassReflectionTestCase(BaseTestCase):
         )
 
         engine.__init__.assert_called_with(
-            '/table/path', 'name', version='version',
+            '/table/path', 'name', version='version', is_deleted=None,
             partition_by=['x'], order_by=['x'], primary_key=['x']
         )
 
@@ -369,7 +412,7 @@ class EngineClassReflectionTestCase(BaseTestCase):
         )
 
         engine.__init__.assert_called_with(
-            '/table/path', 'name', version=None,
+            '/table/path', 'name', version=None, is_deleted=None,
             partition_by=['x'], order_by=['x'], primary_key=['x']
         )
 

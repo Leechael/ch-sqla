@@ -196,30 +196,41 @@ class SummingMergeTree(MergeTree):
 
 
 class ReplacingMergeTree(MergeTree):
-    def __init__(self, *args, **kwargs):
-        version_col = kwargs.pop('version', None)
+    def __init__(self, *args, version=None, is_deleted=None, **kwargs):
+        if is_deleted is not None and version is None:
+            raise ValueError('is_deleted requires a version column')
         super(ReplacingMergeTree, self).__init__(*args, **kwargs)
 
-        self.version_col = None
-        if version_col is not None:
-            self.version_col = TableCol(version_col)
+        self.version_col = TableCol(version) if version is not None else None
+        self.is_deleted_col = (
+            TableCol(is_deleted) if is_deleted is not None else None
+        )
 
     def _set_parent(self, table, **kwargs):
         super(ReplacingMergeTree, self)._set_parent(table, **kwargs)
 
         if self.version_col is not None:
             self.version_col._set_parent(table, **kwargs)
+        if self.is_deleted_col is not None:
+            self.is_deleted_col._set_parent(table, **kwargs)
 
     def get_parameters(self):
         if self.version_col is not None:
-            return self.version_col.get_column()
+            version = self.version_col.get_column()
+            if self.is_deleted_col is not None:
+                return [version, self.is_deleted_col.get_column()]
+            return version
+
+    @classmethod
+    def _reflect_replacing_args(cls, engine_full):
+        engine = parse_columns(engine_full, delimeter=' ', keep_quotes=True)[0]
+        return parse_columns(engine[len(cls.__name__) + 1:-1])
 
     @classmethod
     def reflect(cls, table, engine_full, **kwargs):
-        engine = parse_columns(engine_full, delimeter=' ')[0]
-        version_col = engine[len(cls.__name__):].strip('()') or None
-
+        args = cls._reflect_replacing_args(engine_full)
         return cls(
-            version=version_col,
+            version=args[0] if args else None,
+            is_deleted=args[1] if len(args) > 1 else None,
             **cls._reflect_merge_tree(table, **kwargs)
         )

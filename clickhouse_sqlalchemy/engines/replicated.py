@@ -136,15 +136,13 @@ class ReplicatedReplacingMergeTree(ReplicatedEngineMixin, ReplacingMergeTree):
 
     @classmethod
     def reflect(cls, table, engine_full, **kwargs):
-        args = cls._reflect_replicated(engine_full)
+        args = cls._reflect_replacing_args(engine_full)
         table_path, replica_name = args[:2]
-        version = None
-        if len(args) > 2:
-            version = args[2]
 
         return cls(
             table_path.strip("'"), replica_name.strip("'"),
-            version=version,
+            version=args[2] if len(args) > 2 else None,
+            is_deleted=args[3] if len(args) > 3 else None,
             **cls._reflect_merge_tree(table, **kwargs)
         )
 

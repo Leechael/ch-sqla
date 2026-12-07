@@ -1,8 +1,14 @@
+from io import StringIO
+
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import Column, MetaData, func, text
 from sqlalchemy.sql.ddl import CreateTable
+from alembic.operations import Operations
 from alembic.operations.ops import CreateTableOp
+from alembic.runtime.migration import MigrationContext
 
+import clickhouse_sqlalchemy
 from clickhouse_sqlalchemy import Table, engines, types
 from clickhouse_sqlalchemy.drivers.base import clickhouse_dialect
 from ._helpers import (
@@ -85,6 +91,44 @@ def test_create_table_renders_clickhouse_engines(engine, expected):
         expected.endswith('{}()'.format(engine.__class__.__name__))
     )
     assert_migration_python_compiles(rendered)
+
+
+@pytest.mark.parametrize('engine_cls,replica_args,sql_replica_args', [
+    (engines.ReplacingMergeTree, (), ()),
+    (engines.ReplicatedReplacingMergeTree, ('/table/path', '{replica}'),
+     ("'/table/path'", "'{replica}'")),
+])
+@pytest.mark.parametrize('column_args', [
+    (), ('version',), ('version', 'deleted')
+])
+def test_replacing_engine_migration_ddl(
+        engine_cls, replica_args, sql_replica_args, column_args):
+    deleted = Column('deleted', types.UInt8)
+    engine_kwargs = dict(zip(('version', 'is_deleted'), column_args))
+    if 'is_deleted' in engine_kwargs:
+        engine_kwargs['is_deleted'] = deleted
+    engine = engine_cls(*replica_args, order_by='id', **engine_kwargs)
+    table = _table(engine, deleted)
+    rendered = render_table(table)
+    engine_call = '{}({})'.format(
+        engine_cls.__name__, ', '.join(sql_replica_args + column_args)
+    )
+    expected = 'ENGINE = ' + engine_call + '\n'
+    ddl = str(CreateTable(table).compile(dialect=clickhouse_dialect))
+    assert expected in ddl
+
+    output = StringIO()
+    context = MigrationContext.configure(
+        dialect_name='clickhouse',
+        opts={'as_sql': True, 'output_buffer': output}
+    )
+    namespace = {
+        'sa': sa, 'op': Operations(context),
+        'clickhouse_sqlalchemy': clickhouse_sqlalchemy
+    }
+    exec('def upgrade():\n' + rendered, namespace)
+    namespace['upgrade']()
+    assert expected in output.getvalue()
 
 
 def test_create_table_renders_column_attributes_and_table_options():

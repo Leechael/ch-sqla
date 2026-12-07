@@ -113,6 +113,9 @@ def _render_engine(engine, autogen_context):
             value = _render_table_col(engine.version_col, autogen_context)
             if value is not None:
                 args.append('version={}'.format(value))
+            value = _render_table_col(engine.is_deleted_col, autogen_context)
+            if value is not None:
+                args.append('is_deleted={}'.format(value))
 
         if isinstance(engine, (
                 engines.SummingMergeTree,
