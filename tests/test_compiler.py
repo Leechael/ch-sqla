@@ -2,10 +2,41 @@ import enum
 from sqlalchemy import sql, Column, func, literal, literal_column, select, text
 
 from clickhouse_sqlalchemy import types, Table, engines
+from tests.session import system_native_session
 from tests.testcase import CompilationTestCase, NativeSessionTestCase
 
 
+def test_order_by_collation_on_server():
+    value = literal_column('value')
+    statement = select(func.arrayJoin(['Z', 'a', 'B']).label('value'))
+    with system_native_session.bind.connect() as connection:
+        binary_order = statement.order_by(value)
+        collated_order = statement.order_by(value.collate('en_US'))
+        assert connection.scalars(binary_order).all() == ['B', 'Z', 'a']
+        assert connection.scalars(collated_order).all() == ['a', 'B', 'Z']
+
+
 class VisitTestCase(CompilationTestCase):
+    def test_order_by_collation_uses_string_literal(self):
+        value = literal_column('value')
+        statement = select(value).order_by(value.collate('en_US'))
+        self.assertEqual(
+            self.compile(statement),
+            "SELECT value ORDER BY value COLLATE 'en_US'"
+        )
+        self.assertEqual(
+            str(statement), 'SELECT value ORDER BY value COLLATE "en_US"'
+        )
+
+    def test_order_by_collation_escapes_locale(self):
+        value = literal_column('value')
+        locale = sql.quoted_name(r"en\'x%", False)
+        statement = select(value).order_by(value.collate(locale))
+        self.assertEqual(
+            self.compile(statement),
+            r"SELECT value ORDER BY value COLLATE 'en\\''x%%'"
+        )
+
     def test_true_false(self):
         self.assertEqual(self.compile(sql.false()), 'false')
         self.assertEqual(self.compile(sql.true()), 'true')

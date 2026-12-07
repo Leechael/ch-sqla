@@ -512,6 +512,11 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
                 value, type_
             )
 
+    def visit_collation(self, element, **kw):
+        # ClickHouse interprets backslashes as escapes in string literals.
+        collation = element.collation.replace('\\', '\\\\')
+        return self.render_literal_value(collation, sqltypes.String())
+
     def _get_regexp_args(self, binary, kw):
         string = self.process(binary.left, **kw)
         pattern = self.process(binary.right, **kw)
