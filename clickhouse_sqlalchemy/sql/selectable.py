@@ -77,6 +77,11 @@ class Select(StandardSelect):
         """Return a new SELECT with PREWHERE filters joined by AND."""
         return self.where(*(_Prewhere(criterion) for criterion in criteria))
 
+    @property
+    def whereclause(self):
+        """Return the WHERE and PREWHERE predicates as a reusable filter."""
+        return _Prewhere._whereclause(self._where_criteria)
+
     @_generative
     def limit_by(self, by_clauses, limit, offset=None):
         self._limit_by_clause = LimitByClause(by_clauses, limit, offset)

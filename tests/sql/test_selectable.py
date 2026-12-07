@@ -89,6 +89,26 @@ class PrewhereCompilationTestCase(CompilationTestCase):
             'SELECT t1.x FROM t1 WHERE t1.x != %(excluded)s',
         )
 
+    def test_prewhere_whereclause_is_reusable_as_a_regular_filter(self):
+        source = table('t1', column('x'))
+        base = select(literal_column('1'))
+        prefiltered = base.prewhere((source.c.x == 1) | (source.c.x == 2))
+        for statement, predicate in (
+            (prefiltered, 't1.x = 1 OR t1.x = 2'),
+            (prefiltered.where(source.c.x < 5),
+             '(t1.x = 1 OR t1.x = 2) AND t1.x < 5'),
+        ):
+            with self.subTest(predicate=predicate):
+                clause = statement.whereclause
+                compiled = clause.compile(
+                    compile_kwargs={'literal_binds': True}
+                )
+                self.assertEqual(str(compiled), predicate)
+                self.assertEqual(
+                    self.compile(base.where(clause), literal_binds=True),
+                    'SELECT 1 FROM t1 WHERE ' + predicate,
+                )
+
     def test_prewhere_infers_from_and_accepts_expanding_bind(self):
         source = table('t1', column('x'))
         statement = select(literal_column('1')).prewhere(
