@@ -41,6 +41,9 @@ class Query(BaseQuery):
             or self._sample is not None
             or self._limit_by is not None
             or self._array_join is not None
+            or self._with_cube
+            or self._with_rollup
+            or self._with_totals
         ):
             # Use the uncacheable CH SELECT only for these modifiers. The
             # standard cache key would be identical to the unmodified query.

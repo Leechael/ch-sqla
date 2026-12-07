@@ -33,14 +33,42 @@ class CountTestCaseBase(CompilationTestCase):
             'SELECT count(*) AS count_1 FROM t1'
         )
 
-    def _compile_query_count(self, query):
+    def _query_count_statement(self, query):
         with mock.patch.object(self.session, 'execute') as execute:
             execute.return_value._attributes = {}
             execute.return_value.one.return_value = (0,)
             query.count()
         execute.assert_called_once()
-        sql = self.compile(execute.call_args.args[0], literal_binds=True)
+        return execute.call_args.args[0]
+
+    def _compile_query_count(self, query):
+        sql = self.compile(self._query_count_statement(query),
+                           literal_binds=True)
         return ' '.join(sql.split())
+
+    def test_grouping_modifiers_do_not_share_count_cache_key(self):
+        x = self.table.c.x
+        plain = self.session.query(x).group_by(x)
+        self.assertIsNotNone(plain.statement._generate_cache_key())
+        self.assertIsNotNone(
+            self._query_count_statement(plain)._generate_cache_key()
+        )
+
+        for query, clause in (
+            (plain.with_cube(), 'WITH CUBE'),
+            (plain.with_rollup(), 'WITH ROLLUP'),
+            (plain.with_totals(), 'WITH TOTALS'),
+        ):
+            with self.subTest(clause=clause):
+                count = self._query_count_statement(query)
+                self.assertEqual(
+                    self.compile(count),
+                    'SELECT count(*) AS count_1 FROM '
+                    '(SELECT t1.x AS t1_x FROM t1 GROUP BY t1.x '
+                    f'{clause}) AS anon_1'
+                )
+                self.assertIsNone(count._generate_cache_key())
+                self.assertIsNone(query.statement._generate_cache_key())
 
     def test_query_count_keeps_sample_and_array_join_in_subquery(self):
         x = self.table.c.x
