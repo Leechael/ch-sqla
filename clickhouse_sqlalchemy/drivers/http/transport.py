@@ -21,6 +21,14 @@ DATETIME_NULL = '0000-00-00 00:00:00'
 EXTRACT_SUBTYPE_RE = re.compile(r'^[^\(]+\((.+)\)$')
 
 
+def bool_converter(x):
+    if x in ('true', '1'):
+        return True
+    if x in ('false', '0'):
+        return False
+    raise ValueError(f'Invalid ClickHouse Bool value: {x!r}')
+
+
 def date_converter(x):
     if x != DATE_NULL:
         return datetime.strptime(x, '%Y-%m-%d').date()
@@ -49,6 +57,7 @@ def nothing_converter(x):
 
 
 converters = {
+    'Bool': bool_converter,
     'Int8': int,
     'UInt8': int,
     'Int16': int,
