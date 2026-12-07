@@ -51,11 +51,11 @@ class ComplexTypeReflectionTestCase(TestCase):
     def test_reflect_unknown_json_like_types(self):
         for spec in ('JSONB', 'JSONB(UInt32)', "Object('xml')"):
             with self.subTest(spec=spec):
-                with self.assertWarnsRegex(SAWarning, 'Did not recognize type'):
+                with self.assertWarnsRegex(
+                    SAWarning, 'Did not recognize type'
+                ):
                     coltype = self._get_type(spec)
-                self.assertIsInstance(
-                    type_api.to_instance(coltype), NullType
-                )
+                self.assertIsInstance(type_api.to_instance(coltype), NullType)
 
     def test_reflect_map_of_map_nullable_value(self):
         coltype = self._get_type(
