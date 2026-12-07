@@ -1,3 +1,4 @@
+import pytest
 from sqlalchemy import Column, func, exc, text
 from sqlalchemy.sql.ddl import CreateTable
 
@@ -348,6 +349,20 @@ class SummingMergeTreeTestCase(EngineTestCaseBase):
             "PARTITION BY date "
             "ORDER BY (date, x)"
         )
+
+
+@pytest.mark.parametrize('engine_cls,replica_args', [
+    pytest.param(engines.ReplacingMergeTree, (), id='non-replicated'),
+    pytest.param(
+        engines.ReplicatedReplacingMergeTree, ('/table/path', 'name'),
+        id='replicated'
+    ),
+])
+def test_replacing_merge_tree_is_deleted_requires_version(
+        engine_cls, replica_args):
+    with pytest.raises(
+            ValueError, match='^is_deleted requires a version column$'):
+        engine_cls(*replica_args, is_deleted='deleted', order_by='id')
 
 
 class ReplacingMergeTreeTestCase(EngineTestCaseBase):
