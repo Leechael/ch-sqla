@@ -1,3 +1,4 @@
+import re
 from itertools import islice
 
 from clickhouse_driver.client import Client as DriverClient
@@ -11,6 +12,30 @@ apilevel = '2.0'
 threadsafety = 2
 # Python extended format codes, e.g. ...WHERE name=%(name)s
 paramstyle = 'pyformat'
+
+_mutation_prefix_re = re.compile(r'(?:ALTER|UPDATE|DELETE)\b', re.IGNORECASE)
+_block_comment_token_re = re.compile(r'/\*|\*/')
+_sql_whitespace = ' \t\n\r\f\v\ufeff'
+
+
+def _starts_with_mutation(operation):
+    # Skip leading comments, including nested block comments. Check only
+    # known verbs so other raw SQL (including INSERT) is left unchanged.
+    sql = operation.lstrip(_sql_whitespace)
+    while sql.startswith(('--', '#', '/*')):
+        if sql.startswith('/*'):
+            depth = 1
+            for token in _block_comment_token_re.finditer(sql, 2):
+                depth += 1 if token.group() == '/*' else -1
+                if not depth:
+                    sql = sql[token.end():]
+                    break
+            else:
+                return False
+        else:
+            sql = sql.partition('\n')[2]
+        sql = sql.lstrip(_sql_whitespace)
+    return _mutation_prefix_re.match(sql) is not None
 
 
 class Error(Exception):
@@ -162,6 +187,14 @@ class Cursor(object):
         self._end_query()
 
     def executemany(self, operation, seq_of_parameters, context=None):
+        # clickhouse-driver interprets a list of parameter sets as INSERT
+        # data, regardless of the SQL statement.
+        if _starts_with_mutation(operation):
+            raise NotImplementedError(
+                'Native executemany does not support ALTER, UPDATE or DELETE. '
+                'Execute each mutation with a single parameter set instead.'
+            )
+
         self._reset_state()
         self._begin_query()
 
