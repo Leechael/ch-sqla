@@ -1,17 +1,131 @@
+from base64 import b64encode
 from datetime import date, datetime
 from decimal import Decimal
+from os import environ
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
+from requests import Session
 from responses import RequestsMock, mock
 from sqlalchemy import Column, func
+from sqlalchemy.engine import make_url
 
 from clickhouse_sqlalchemy import types, Table
 from clickhouse_sqlalchemy.drivers.http.base import ClickHouseDialect_http
 from clickhouse_sqlalchemy.drivers.http.connector import connect
 from clickhouse_sqlalchemy.exceptions import DatabaseException
 from tests.testcase import HttpSessionTestCase
+
+
+class HTTPAuthTestCase(TestCase):
+    dsn = 'clickhouse+http://clickhouse.invalid/default'
+    url = 'http://clickhouse.invalid:8123/'
+
+    def setUp(self):
+        self.session = Session()
+        self.session.trust_env = False
+        self.addCleanup(self.session.close)
+
+    def request_headers(self, dsn=None, **kwargs):
+        args, options = ClickHouseDialect_http().create_connect_args(
+            make_url(dsn or self.dsn),
+        )
+        connection = connect(
+            *args, http_session=self.session, **options, **kwargs,
+        )
+        with RequestsMock() as responses:
+            responses.post(self.url, body='1\n')
+            connection.transport.raw('SELECT 1')
+            return responses.calls[0].request.headers
+
+    def assert_authorization(self, headers, expected):
+        self.assertTrue(headers.get('Authorization') == expected,
+                        'Unexpected HTTP Authorization header')
+
+    def assert_basic_auth(self, headers, credentials):
+        token = b64encode(credentials).decode('ascii')
+        self.assert_authorization(headers, f'Basic {token}')
+
+    def test_missing_credentials_leaves_authorization_unset(self):
+        self.assert_authorization(self.request_headers(), None)
+
+    def test_explicit_credentials_use_basic_auth(self):
+        for case, url_credentials, expected in (
+            ('username only', 'test-user', b'test-user:'),
+            ('empty password', 'test-user:', b'test-user:'),
+            ('empty username and password', ':', b':'),
+            ('username and password', 'test-user:dummy-key',
+             b'test-user:dummy-key'),
+        ):
+            with self.subTest(case=case):
+                dsn = f'clickhouse+http://{url_credentials}@clickhouse.invalid'
+                self.assert_basic_auth(self.request_headers(dsn), expected)
+
+    def test_password_only_does_not_serialize_missing_username(self):
+        dsn = make_url(self.dsn).set(password='dummy-key')
+        self.assert_basic_auth(self.request_headers(dsn), b':dummy-key')
+
+    def test_custom_authorization_header_without_credentials(self):
+        self.session.headers['Authorization'] = 'Bearer session-token'
+        self.assert_authorization(
+            self.request_headers(), 'Bearer session-token',
+        )
+        headers = self.request_headers(header__authorization='Bearer token')
+        self.assert_authorization(headers, 'Bearer token')
+
+    def test_clickhouse_headers_do_not_gain_basic_auth(self):
+        headers = self.request_headers(**{
+            'header__X-ClickHouse-User': 'test-user',
+            'header__X-ClickHouse-Key': 'dummy-key',
+        })
+        self.assert_authorization(headers, None)
+        self.assertTrue(headers.get('X-ClickHouse-User') == 'test-user',
+                        'Unexpected X-ClickHouse-User header')
+        self.assertTrue(headers.get('X-ClickHouse-Key') == 'dummy-key',
+                        'Unexpected X-ClickHouse-Key header')
+
+    def test_session_auth_and_explicit_credential_precedence(self):
+        self.session.auth = ('session-user', 'dummy-key')
+        self.assert_basic_auth(
+            self.request_headers(), b'session-user:dummy-key',
+        )
+
+        dsn = 'clickhouse+http://test-user@clickhouse.invalid/default'
+        headers = self.request_headers(dsn, header__Authorization='Bearer t')
+        self.assert_basic_auth(headers, b'test-user:')
+        self.assert_basic_auth(
+            self.request_headers(), b'session-user:dummy-key',
+        )
+
+    def test_netrc_respects_trust_env_and_explicit_auth(self):
+        with TemporaryDirectory() as directory:
+            netrc = Path(directory) / '.netrc'
+            netrc.write_text(
+                'machine clickhouse.invalid login netrc-user '
+                'password dummy-key\n',
+                encoding='ascii',
+            )
+            with patch.dict(environ, NETRC=str(netrc)):
+                self.assert_authorization(self.request_headers(), None)
+
+                self.session.trust_env = True
+                self.assert_basic_auth(
+                    self.request_headers(), b'netrc-user:dummy-key',
+                )
+                headers = self.request_headers(
+                    header__Authorization='Bearer test-token',
+                )
+                self.assert_basic_auth(headers, b'netrc-user:dummy-key')
+
+                dsn = 'clickhouse+http://:@clickhouse.invalid/default'
+                self.assert_basic_auth(self.request_headers(dsn), b':')
+
+                self.session.auth = ('session-user', 'dummy-key')
+                self.assert_basic_auth(self.request_headers(),
+                                       b'session-user:dummy-key')
 
 
 class ResultFormatTestCase(TestCase):
