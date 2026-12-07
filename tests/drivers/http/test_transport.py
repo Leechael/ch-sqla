@@ -220,6 +220,17 @@ class ResultFormatTestCase(TestCase):
                     [expected, expected], [expected, None],
                 ])
 
+    @mock.activate
+    def test_parse_pre_epoch_datetime64_truncates_without_rounding(self):
+        mock.post(
+            self.url,
+            body="dt\nDateTime64(9, 'UTC')\n1969-12-31 23:59:59.999999999\n",
+        )
+        self.cursor.execute('SELECT dt')
+        self.assertEqual(self.cursor.fetchall(), [
+            [datetime(1969, 12, 31, 23, 59, 59, 999999)],
+        ])
+
     def test_rejects_malformed_datetime_values(self):
         for type_, fraction in (
             ('DateTime64(9)', '1234567Z'),
@@ -311,14 +322,15 @@ def test_datetime64_select(use_pendulum):
     type_ = PendulumDateTime64 if use_pendulum else types.DateTime64
     statement = text("""
         SELECT
-            toDateTime64('1969-12-31 23:59:59.999999999', 9, 'UTC') AS before,
+            toDateTime64('2024-01-15 10:30:00.765432198', 9, 'UTC')
+                AS utc_value,
             toDateTime64('2024-01-15 10:30:00.123456789', 9, 'Europe/Moscow')
-                AS after,
+                AS local_value,
             toDateTime64('2024-01-15 10:30:00.654321', 6, 'Europe/Moscow')
                 AS exact,
             CAST(NULL AS Nullable(DateTime64(9))) AS missing
     """).columns(
-        before=type_(9, 'UTC'), after=type_(9, 'Europe/Moscow'),
+        utc_value=type_(9, 'UTC'), local_value=type_(9, 'Europe/Moscow'),
         exact=type_(6, 'Europe/Moscow'), missing=type_(9),
     )
     with Session() as session:
@@ -332,7 +344,7 @@ def test_datetime64_select(use_pendulum):
             engine.dispose()
 
     expected = (
-        datetime(1969, 12, 31, 23, 59, 59, 999999),
+        datetime(2024, 1, 15, 10, 30, 0, 765432),
         datetime(2024, 1, 15, 10, 30, 0, 123456),
         datetime(2024, 1, 15, 10, 30, 0, 654321),
     )
