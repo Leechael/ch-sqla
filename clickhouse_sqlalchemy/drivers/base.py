@@ -202,6 +202,8 @@ class ClickHouseDialect(default.DefaultDialect):
     supports_sane_multi_rowcount = False
     supports_native_decimal = True
     supports_native_boolean = True
+    # ClickHouse's / already performs true division.
+    div_is_floordiv = False
     non_native_boolean_check_constraint = False
     supports_alter = True
     supports_sequences = False
