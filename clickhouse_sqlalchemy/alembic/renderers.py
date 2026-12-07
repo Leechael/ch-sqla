@@ -5,6 +5,7 @@ from sqlalchemy.sql import elements
 from sqlalchemy import schema as sa_schema
 
 from clickhouse_sqlalchemy import engines
+from clickhouse_sqlalchemy.engines.replicated import ReplicatedEngineMixin
 from . import operations
 
 indent = ' ' * 4
@@ -69,29 +70,20 @@ def _render_engine_params(engine, autogen_context):
     if isinstance(engine, engines.GraphiteMergeTree):
         params.append(repr(engine.config_name))
 
-    if isinstance(engine, (
-            engines.ReplicatedMergeTree,
-            engines.ReplicatedAggregatingMergeTree,
-            engines.ReplicatedCollapsingMergeTree,
-            engines.ReplicatedVersionedCollapsingMergeTree,
-            engines.ReplicatedReplacingMergeTree,
-            engines.ReplicatedSummingMergeTree
-    )):
+    replicated = isinstance(engine, ReplicatedEngineMixin)
+    use_replica_defaults = replicated and engine.table_path is None
+    if replicated and not use_replica_defaults:
         params.extend([repr(engine.table_path), repr(engine.replica_name)])
 
-    if isinstance(engine, (
-            engines.CollapsingMergeTree, engines.ReplicatedCollapsingMergeTree
-    )):
-        params.append(_render_table_col(engine.sign_col, autogen_context))
+    column_args = ()
+    if isinstance(engine, engines.CollapsingMergeTree):
+        column_args = ('sign_col',)
+    elif isinstance(engine, engines.VersionedCollapsingMergeTree):
+        column_args = ('sign_col', 'version_col')
 
-    if isinstance(engine, (
-            engines.VersionedCollapsingMergeTree,
-            engines.ReplicatedVersionedCollapsingMergeTree
-    )):
-        params.extend([
-            _render_table_col(engine.sign_col, autogen_context),
-            _render_table_col(engine.version_col, autogen_context)
-        ])
+    for name in column_args:
+        value = _render_table_col(getattr(engine, name), autogen_context)
+        params.append(f'{name}={value}' if use_replica_defaults else value)
 
     return params
 

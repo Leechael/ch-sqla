@@ -1,5 +1,5 @@
 from contextlib import contextmanager
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from sqlalchemy import Column, MetaData, text, create_engine, inspect
@@ -13,6 +13,7 @@ from tests.util import with_native_and_http_sessions
 
 @pytest.mark.parametrize('engine_cls,replica_args', [
     (engines.ReplacingMergeTree, ()),
+    (engines.ReplicatedReplacingMergeTree, ()),
     (engines.ReplicatedReplacingMergeTree, ("'/table/path'", "'{replica}'")),
 ])
 @pytest.mark.parametrize('column_args,version,is_deleted', [
@@ -48,6 +49,37 @@ def test_reflected_replacing_engine_ddl(
 
     ddl = str(CreateTable(table).compile(dialect=clickhouse_dialect))
     assert 'ENGINE = ' + engine_call.replace('`', '"') + '\n' in ddl
+    assert 'ORDER BY id' in ddl
+
+
+@pytest.mark.parametrize('engine_cls,params', [
+    (engines.ReplicatedMergeTree, None),
+    (engines.ReplicatedAggregatingMergeTree, ''),
+    (engines.ReplicatedCollapsingMergeTree, 'sign'),
+    (engines.ReplicatedVersionedCollapsingMergeTree, 'sign, version'),
+    (engines.ReplicatedSummingMergeTree, '(value, `total, count`)'),
+])
+def test_reflected_replicated_engine_defaults(engine_cls, params):
+    table = Table(
+        'events', MetaData(),
+        Column('id', types.UInt64),
+        Column('sign', types.Int8),
+        Column('version', types.UInt64),
+        Column('value', types.UInt64),
+        Column('total, count', types.UInt64),
+    )
+    engine_call = engine_cls.__name__
+    if params is not None:
+        engine_call += f'({params})'
+    engine = engine_cls.reflect(
+        table, engine_call + ' ORDER BY id', sorting_key='id'
+    )
+    assert (engine.table_path, engine.replica_name) == (None, None)
+    engine._set_parent(table)
+
+    ddl = str(CreateTable(table).compile(dialect=clickhouse_dialect))
+    expected = (params or '').replace('`', '"')
+    assert f'ENGINE = {engine_cls.__name__}({expected})\n' in ddl
     assert 'ORDER BY id' in ddl
 
 
@@ -286,6 +318,11 @@ class EngineReflectionTestCase(BaseTestCase):
 
 
 class EngineClassReflectionTestCase(BaseTestCase):
+    def mock_engine_init(self, engine):
+        init = patch.object(engine, '__init__', return_value=None)
+        self.addCleanup(init.stop)
+        init.start()
+
     def test_graphite_merge_tree(self):
         engine = engines.GraphiteMergeTree
         engine_full = (
@@ -294,7 +331,7 @@ class EngineClassReflectionTestCase(BaseTestCase):
         )
 
         table = Mock(columns=['x'])
-        engine.__init__ = Mock(return_value=None)
+        self.mock_engine_init(engine)
         engine.reflect(
             table, engine_full,
             partition_key='x', sorting_key='x', primary_key='x'
@@ -310,7 +347,7 @@ class EngineClassReflectionTestCase(BaseTestCase):
         engine_full = 'Distributed(cluster, test, merge_distributed1, rand())'
 
         table = Mock(columns=['x'])
-        engine.__init__ = Mock(return_value=None)
+        self.mock_engine_init(engine)
         engine.reflect(table, engine_full)
 
         engine.__init__.assert_called_with(
@@ -322,7 +359,7 @@ class EngineClassReflectionTestCase(BaseTestCase):
         engine_full = 'Distributed(cluster, test, merge_distributed1)'
 
         table = Mock(columns=['x'])
-        engine.__init__ = Mock(return_value=None)
+        self.mock_engine_init(engine)
         engine.reflect(table, engine_full)
 
         engine.__init__.assert_called_with(
@@ -334,7 +371,7 @@ class EngineClassReflectionTestCase(BaseTestCase):
         engine_full = "ReplicatedMergeTree('/table/path', 'name')"
 
         table = Mock(columns=['x'])
-        engine.__init__ = Mock(return_value=None)
+        self.mock_engine_init(engine)
         engine.reflect(
             table, engine_full,
             partition_key='x', sorting_key='x', primary_key='x'
@@ -352,7 +389,7 @@ class EngineClassReflectionTestCase(BaseTestCase):
         )
 
         table = Mock(columns=['x'])
-        engine.__init__ = Mock(return_value=None)
+        self.mock_engine_init(engine)
         engine.reflect(
             table, engine_full,
             partition_key='x', sorting_key='x', primary_key='x'
@@ -371,7 +408,7 @@ class EngineClassReflectionTestCase(BaseTestCase):
         )
 
         table = Mock(columns=['x'])
-        engine.__init__ = Mock(return_value=None)
+        self.mock_engine_init(engine)
         engine.reflect(
             table, engine_full,
             partition_key='x', sorting_key='x', primary_key='x'
@@ -389,7 +426,7 @@ class EngineClassReflectionTestCase(BaseTestCase):
         )
 
         table = Mock(columns=['x'])
-        engine.__init__ = Mock(return_value=None)
+        self.mock_engine_init(engine)
         engine.reflect(
             table, engine_full,
             partition_key='x', sorting_key='x', primary_key='x'
@@ -405,7 +442,7 @@ class EngineClassReflectionTestCase(BaseTestCase):
         engine_full = "ReplicatedReplacingMergeTree('/table/path', 'name')"
 
         table = Mock(columns=['x'])
-        engine.__init__ = Mock(return_value=None)
+        self.mock_engine_init(engine)
         engine.reflect(
             table, engine_full,
             partition_key='x', sorting_key='x', primary_key='x'
@@ -421,7 +458,7 @@ class EngineClassReflectionTestCase(BaseTestCase):
         engine_full = "ReplicatedAggregatingMergeTree('/table/path', 'name')"
 
         table = Mock(columns=['x'])
-        engine.__init__ = Mock(return_value=None)
+        self.mock_engine_init(engine)
         engine.reflect(
             table, engine_full,
             partition_key='x', sorting_key='x', primary_key='x'
@@ -437,7 +474,7 @@ class EngineClassReflectionTestCase(BaseTestCase):
         engine_full = "ReplicatedSummingMergeTree('/table/path', 'name', y)"
 
         table = Mock(columns=['x'])
-        engine.__init__ = Mock(return_value=None)
+        self.mock_engine_init(engine)
         engine.reflect(
             table, engine_full,
             partition_key='x', sorting_key='x', primary_key='x'
@@ -455,7 +492,7 @@ class EngineClassReflectionTestCase(BaseTestCase):
         )
 
         table = Mock(columns=['x'])
-        engine.__init__ = Mock(return_value=None)
+        self.mock_engine_init(engine)
         engine.reflect(
             table, engine_full,
             partition_key='x', sorting_key='x', primary_key='x'
@@ -471,7 +508,7 @@ class EngineClassReflectionTestCase(BaseTestCase):
         engine_full = "ReplicatedSummingMergeTree('/table/path', 'name')"
 
         table = Mock(columns=['x'])
-        engine.__init__ = Mock(return_value=None)
+        self.mock_engine_init(engine)
         engine.reflect(
             table, engine_full,
             partition_key='x', sorting_key='x', primary_key='x'
@@ -491,7 +528,7 @@ class EngineClassReflectionTestCase(BaseTestCase):
         )
 
         table = Mock(columns=['x'])
-        engine.__init__ = Mock(return_value=None)
+        self.mock_engine_init(engine)
         engine.reflect(table, engine_full)
 
         engine.__init__.assert_called_with(
@@ -506,7 +543,7 @@ class EngineClassReflectionTestCase(BaseTestCase):
         )
 
         table = Mock(columns=['x'])
-        engine.__init__ = Mock(return_value=None)
+        self.mock_engine_init(engine)
         engine.reflect(
             table, engine_full,
             partition_key='x',

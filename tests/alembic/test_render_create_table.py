@@ -93,8 +93,27 @@ def test_create_table_renders_clickhouse_engines(engine, expected):
     assert_migration_python_compiles(rendered)
 
 
+@pytest.mark.parametrize('engine_cls,kwargs,expected', [
+    (engines.ReplicatedMergeTree, {}, "order_by='id'"),
+    (engines.ReplicatedAggregatingMergeTree, {}, "order_by='id'"),
+    (engines.ReplicatedCollapsingMergeTree,
+     {'sign_col': 'sign'}, "sign_col='sign', order_by='id'"),
+    (engines.ReplicatedVersionedCollapsingMergeTree,
+     {'sign_col': 'sign', 'version_col': 'version'},
+     "sign_col='sign', version_col='version', order_by='id'"),
+    (engines.ReplicatedSummingMergeTree, {'columns': 'value'},
+     "columns='value', order_by='id'"),
+])
+def test_create_table_renders_replicated_engine_defaults(
+        engine_cls, kwargs, expected):
+    rendered = render_table(_table(engine_cls(order_by='id', **kwargs)))
+    assert f'engines.{engine_cls.__name__}({expected})' in rendered
+    assert_migration_python_compiles(rendered)
+
+
 @pytest.mark.parametrize('engine_cls,replica_args,sql_replica_args', [
     (engines.ReplacingMergeTree, (), ()),
+    (engines.ReplicatedReplacingMergeTree, (), ()),
     (engines.ReplicatedReplacingMergeTree, ('/table/path', '{replica}'),
      ("'/table/path'", "'{replica}'")),
 ])
@@ -129,6 +148,8 @@ def test_replacing_engine_migration_ddl(
     exec('def upgrade():\n' + rendered, namespace)
     namespace['upgrade']()
     assert expected in output.getvalue()
+    if not replica_args:
+        assert 'None, None' not in rendered
 
 
 def test_create_table_renders_column_attributes_and_table_options():
