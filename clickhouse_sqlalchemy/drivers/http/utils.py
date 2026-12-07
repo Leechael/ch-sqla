@@ -13,7 +13,17 @@ _FLOAT_TOKEN = re.compile(
 )
 _FLOAT32 = Struct('!f')
 _STRING_SPECIAL = re.compile(rb"['\\\x00\x08\t\n\f\r]")
-_STRING_ESCAPES = b"0btnfr'\\"
+# ClickHouse escapes consume exactly one byte after the backslash.
+_STRING_ESCAPES = {
+    ord('0'): 0,
+    ord('b'): ord('\b'),
+    ord('t'): ord('\t'),
+    ord('n'): ord('\n'),
+    ord('f'): ord('\f'),
+    ord('r'): ord('\r'),
+    ord("'"): ord("'"),
+    ord('\\'): ord('\\'),
+}
 
 
 def unescape(value, errors=None):
@@ -35,7 +45,7 @@ class _ArrayField:
 
     def __init__(self, data, errors):
         self.data = data
-        self.errors = errors
+        self.errors = 'replace' if errors is None else errors
         self.pos = 0
 
     def invalid(self):
@@ -68,17 +78,27 @@ class _ArrayField:
     def string(self):
         self.expect(b"'")
         start = self.pos
+        decoded = None
         while True:
             match = _STRING_SPECIAL.search(self.data, self.pos)
             if match is None:
                 self.invalid()
             self.pos = match.end()
             if match[0] == b"'":
-                return unescape(self.data[start:match.start()], self.errors)
+                tail = self.data[start:match.start()]
+                if decoded is None:
+                    return tail.decode('utf-8', self.errors)
+                decoded.extend(tail)
+                return decoded.decode('utf-8', self.errors)
             if (match[0] != b'\\' or self.pos == len(self.data)
                     or self.data[self.pos] not in _STRING_ESCAPES):
                 self.invalid()
+            if decoded is None:
+                decoded = bytearray()
+            decoded.extend(self.data[start:match.start()])
+            decoded.append(_STRING_ESCAPES[self.data[self.pos]])
             self.pos += 1
+            start = self.pos
 
     def boolean(self):
         if self.consume(b'true') or self.consume(b'1'):

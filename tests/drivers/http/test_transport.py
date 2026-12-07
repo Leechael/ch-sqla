@@ -416,6 +416,20 @@ class ResultFormatTestCase(TestCase):
         self.assertNotEqual(f64[1], f64[1])  # NaN
 
     @mock.activate
+    def test_parse_array_string_nul_does_not_consume_following_digits(self):
+        mock.post(
+            self.url,
+            body=(
+                b'a\nArray(String)\n'
+                rb"['\00','\01','\012','\\012']" b'\n'
+            ),
+        )
+        self.cursor.execute('SELECT a')
+        self.assertEqual(self.cursor.fetchall(), [[
+            ['\x000', '\x001', '\x0012', '\\012'],
+        ]])
+
+    @mock.activate
     def test_parse_array_strings_respects_unicode_errors(self):
         connection = connect(
             self.url, 'default', 'default', '',
@@ -423,11 +437,11 @@ class ResultFormatTestCase(TestCase):
         )
         self.addCleanup(connection.transport.http.close)
         mock.post(
-            self.url, body=b"a\nArray(String)\n['caf\xc3\xa9','\xff']\n",
+            self.url, body=b"a\nArray(String)\n['caf\xc3\xa9','\\t\xff']\n",
         )
         cursor = connection.cursor()
         cursor.execute('SELECT a')
-        self.assertEqual(cursor.fetchall(), [[['caf\xe9', '\udcff']]])
+        self.assertEqual(cursor.fetchall(), [[['caf\xe9', '\t\udcff']]])
 
     @mock.activate
     def test_unsupported_array_types_keep_legacy_text(self):
