@@ -153,9 +153,13 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
             return column
 
     def _render_from(self, from_, source_select=None, **kwargs):
-        if source_select is not None and isinstance(
-            from_, (Join, FromGrouping)
-        ):
+        if isinstance(from_, FromGrouping):
+            # SQLAlchemy's grouping visitor does not forward asfrom=True.
+            return '(' + self._render_from(
+                from_.element, source_select, **kwargs
+            ) + ')'
+
+        if source_select is not None and isinstance(from_, Join):
             return from_._compiler_dispatch(
                 self, asfrom=True, source_select=source_select, **kwargs
             )
