@@ -2,6 +2,7 @@ from sqlalchemy import exc
 from sqlalchemy.sql import coercions, roles, sqltypes, type_api
 from sqlalchemy.sql.elements import (
     BindParameter,
+    BooleanClauseList,
     ColumnElement,
     ClauseList,
     _label_reference,
@@ -60,6 +61,14 @@ class _Prewhere(ColumnElement):
     @property
     def _from_objects(self):
         return self.element._from_objects
+
+    @staticmethod
+    def _whereclause(criteria):
+        # Expose the predicates without their SELECT-only placement marker.
+        return BooleanClauseList._construct_for_whereclause(tuple(
+            criterion.element if isinstance(criterion, _Prewhere)
+            else criterion for criterion in criteria
+        ))
 
 
 class WithFill(_label_reference):

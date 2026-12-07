@@ -319,6 +319,42 @@ class SelectTestCase(CompilationTestCase):
                     't1 AS m PREWHERE m.x > 1 AND m.x < 10 WHERE m.x != 5',
                 )
 
+    def test_query_prewhere_whereclause_is_reusable_as_a_regular_filter(self):
+        table = self._make_table()
+        base = self.session.query(table.c.x)
+        query = base.filter(table.c.x < 5).prewhere(table.c.x > 1)
+        clause = query.whereclause
+        self.assertEqual(
+            str(clause.compile(compile_kwargs={'literal_binds': True})),
+            't1.x < 5 AND t1.x > 1',
+        )
+        self.assertEqual(
+            self.compile(base.filter(clause), literal_binds=True),
+            'SELECT t1.x AS t1_x FROM t1 WHERE t1.x < 5 AND t1.x > 1',
+        )
+
+    def test_query_prewhere_rejects_mutations_before_execution(self):
+        table = self._make_table(Column('value', types.Int32))
+        mapper_registry = registry()
+        self.addCleanup(mapper_registry.dispose)
+
+        class Model:
+            pass
+
+        mapper_registry.map_imperatively(Model, table)
+        query = self.session.query(Model).prewhere(Model.x > 1)
+        with mock.patch.object(self.session, 'execute') as execute:
+            execute.side_effect = lambda stmt, *args, **kw: self.compile(stmt)
+            for mutate, args in ((query.update, ({Model.value: 2},)),
+                                 (query.delete, ())):
+                with self.subTest(mutation=mutate.__name__):
+                    with self.assertRaisesRegex(
+                        exc.CompileError,
+                        'PREWHERE is only supported on SELECT'
+                    ):
+                        mutate(*args)
+            execute.assert_not_called()
+
     def test_final_targets_inner_select_for_joined_eager_load(self):
         table = self._make_table()
         child_table = Table(

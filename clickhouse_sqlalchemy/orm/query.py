@@ -1,4 +1,4 @@
-from functools import partial
+from functools import partial, wraps
 
 from sqlalchemy import exc
 from sqlalchemy.sql.base import _generative
@@ -144,6 +144,33 @@ class Query(BaseQuery):
     def prewhere(self, *criteria):
         """Return a new query with PREWHERE filters joined by AND."""
         return self.filter(*(_Prewhere(criterion) for criterion in criteria))
+
+    @property
+    def whereclause(self):
+        """Return the WHERE and PREWHERE predicates as a reusable filter.
+
+        Use this accessor rather than ``statement.whereclause`` to remove
+        the PREWHERE placement marker.
+        """
+        return _Prewhere._whereclause(self._where_criteria)
+
+    @wraps(BaseQuery.update)
+    def update(self, *args, **kwargs):
+        self._assert_no_prewhere_for_mutation()
+        return super().update(*args, **kwargs)
+
+    @wraps(BaseQuery.delete)
+    def delete(self, *args, **kwargs):
+        self._assert_no_prewhere_for_mutation()
+        return super().delete(*args, **kwargs)
+
+    def _assert_no_prewhere_for_mutation(self):
+        if any(isinstance(criterion, _Prewhere)
+               for criterion in self._where_criteria):
+            raise exc.CompileError(
+                'PREWHERE is only supported on SELECT; '
+                'use filter() for UPDATE or DELETE'
+            )
 
     @_generative
     def limit_by(self, by_clauses, limit, offset=None):
