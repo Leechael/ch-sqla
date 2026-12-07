@@ -31,8 +31,9 @@ class ClickHouseAsynchExecutionContext(ClickHouseExecutionContext):
         self.execution_options = options.union({
             'max_block_size': max_block_size,
             'settings': settings,
+            'stream_results': True,
         })
-        return self.create_default_cursor()
+        return self._dbapi_connection.cursor(server_side=True)
 
 
 class ClickHouseAsynchSQLCompiler(ClickHouseNativeSQLCompiler):
@@ -84,6 +85,10 @@ class ClickHouseDialect_asynch(ClickHouseDialect_native):
         )
         cursor.execute(statement, parameters, context)
         self._remember_flatten_nested_setting(statement, cursor)
+
+    def do_rollback(self, dbapi_connection):
+        # Rollback is also called when a connection goes back to the pool.
+        dbapi_connection.close_active_stream()
 
     def do_executemany(self, cursor, statement, parameters, context=None):
         # Expand dict-style Nested payloads before the asynch driver sees

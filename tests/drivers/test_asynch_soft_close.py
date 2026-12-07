@@ -1,4 +1,3 @@
-import asyncio
 import inspect
 from types import SimpleNamespace
 
@@ -191,7 +190,7 @@ async def test_executemany_passes_context_to_asynch_cursor():
     driver_cursor = _DummyDriverCursor()
     cursor = AsyncAdapt_asynch_cursor.__new__(AsyncAdapt_asynch_cursor)
     cursor._cursor = driver_cursor
-    cursor._adapt_connection = SimpleNamespace(_execute_mutex=asyncio.Lock())
+    cursor._adapt_connection = AsyncAdapt_asynch_connection(None, None)
     context = SimpleNamespace(
         execution_options={
             'settings': {
@@ -221,7 +220,7 @@ async def test_execute_does_not_fetch_without_result_set():
         cursor = AsyncAdapt_asynch_cursor.__new__(AsyncAdapt_asynch_cursor)
         cursor._cursor = driver_cursor
         cursor._rows = [("stale",)]
-        cursor._adapt_connection = SimpleNamespace(_execute_mutex=asyncio.Lock())
+        cursor._adapt_connection = AsyncAdapt_asynch_connection(None, None)
         cursor._soft_closed_memoized = {}
         context = SimpleNamespace(execution_options={})
 
@@ -262,7 +261,7 @@ async def test_execute_prefetches_when_result_set_available():
     cursor = AsyncAdapt_asynch_cursor.__new__(AsyncAdapt_asynch_cursor)
     cursor._cursor = driver_cursor
     cursor._rows = []
-    cursor._adapt_connection = SimpleNamespace(_execute_mutex=asyncio.Lock())
+    cursor._adapt_connection = AsyncAdapt_asynch_connection(None, None)
     context = SimpleNamespace(execution_options={})
 
     rowcount = await cursor._execute_async(
