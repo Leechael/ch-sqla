@@ -69,6 +69,8 @@ class Escaper(object):
         elif isinstance(item, self.number_types):
             return self.escape_number(item)
         elif isinstance(item, datetime):
+            if item.microsecond:
+                return self.escape_datetime64(item)
             return self.escape_datetime(item)
         elif isinstance(item, date):
             return self.escape_date(item)
