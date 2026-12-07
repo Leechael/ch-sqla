@@ -153,7 +153,7 @@ class ClickHouseExecutionContextBase(default.DefaultExecutionContext):
 
     @staticmethod
     def _validate_nested_insert_parameter_groups(compiled, parameters):
-        """Reject batch INSERTs where rows omit different Nested columns.
+        """Reject unbound dotted Nested keys and inconsistent batch rows.
 
         ClickHouse requires every row in a batch to contain the same set
         of columns.  When Nested columns are expanded into ``parent.child``
@@ -182,9 +182,32 @@ class ClickHouseExecutionContextBase(default.DefaultExecutionContext):
         if not nested_columns:
             return
 
-        if len(parameters) <= 1:
-            return
         if not all(isinstance(row, Mapping) for row in parameters):
+            return
+
+        # SQLAlchemy would otherwise discard these keys when constructing
+        # the parameters, before Nested expansion sees them.
+        dotted_children = {
+            f'{column.name}.{child.name}': column.key
+            for column in nested_columns
+            for child in column.type.columns
+        }
+        for row in parameters:
+            for key in row:
+                if key not in dotted_children or key in table.c:
+                    continue
+                if any(
+                    key in (bind.key, name)
+                    for bind, name in compiled.bind_names.items()
+                ):
+                    continue
+                raise ValueError(
+                    "Dotted Nested INSERT parameter %r is not supported. "
+                    "Pass child arrays in a mapping under %r instead."
+                    % (key, dotted_children[key])
+                )
+
+        if len(parameters) <= 1:
             return
 
         expected = {
