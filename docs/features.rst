@@ -1019,11 +1019,12 @@ To avoid this side effect you should create another session
 Execution options
 +++++++++++++++++
 
-.. attention:: This supported only in native and asynch drivers.
+Use ``execution_options(settings=...)`` to pass ClickHouse settings to a
+statement. For the HTTP driver, see :ref:`http-query-settings` for an example
+and the SQL restrictions that apply.
 
-You can override default ClickHouse server settings and pass desired settings
-with  ``execution_options``. Set lower priority to query and limit max number
-threads to execute the request
+For example, with the native or asynch driver, set a lower query priority and
+limit the number of execution threads:
 
     .. code-block:: python
 
@@ -1032,7 +1033,8 @@ threads to execute the request
         session.query(...).execution_options(settings=settings)
 
 
-You can pass external tables to ClickHouse server with ``execution_options``
+With the native and asynch drivers, you can also pass external tables to
+ClickHouse with ``execution_options``:
 
     .. code-block:: python
 
