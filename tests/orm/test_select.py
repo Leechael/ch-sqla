@@ -305,9 +305,9 @@ class SelectTestCase(CompilationTestCase):
         model = aliased(Model, name='m')
 
         def add_filters(statement):
-            return statement.prewhere(model.x > bindparam('lower')).prewhere(
-                model.x < 10
-            ).where(model.x != 5).params(lower=1)
+            return statement.prewhere(
+                model.x > bindparam('lower', value=1)
+            ).prewhere(model.x < 10).where(model.x != 5)
 
         statement = add_filters(clickhouse_select(model))
         query = add_filters(self.session.query(model))
