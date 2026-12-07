@@ -229,20 +229,31 @@ class Enum(types.Enum, ClickHouseTypeEngine):
 
     @classmethod
     def _from_reflection(cls, name, options):
+        candidates = (f'_ch_enum_{suffix}' for suffix in count())
+        unused_names = (
+            candidate for candidate in candidates if candidate not in options
+        )
         members = {}
-        suffix = count()
         for label, value in options.items():
             member = label
             # Python reserves _sunder_ and __dunder__ names, but not _ or __.
             if label in ('', 'mro') or re.fullmatch(
                 r'(_{1,2})[^_](?:.*[^_])?\1', label, re.DOTALL
             ):
-                member = f'_ch_enum_{next(suffix)}'
-                while member in options:
-                    member = f'_ch_enum_{next(suffix)}'
+                member = next(unused_names)
             members[member] = value
 
-        enum_class = enum.Enum(f'{name}_enum', members)
+        enum_name = f'{name}_enum'
+        enum_class = enum.Enum(enum_name, members)
+        # Private-looking names can become class attributes instead of members.
+        kept = enum_class.__members__
+        if len(kept) != len(members):
+            members = {
+                member if member in kept else next(unused_names): value
+                for member, value in members.items()
+            }
+            enum_class = enum.Enum(enum_name, members)
+
         # Keep SQLAlchemy's bind/result lookup on database labels, not
         # generated Python names. Carry the same mapping through type copies.
         labels = None
