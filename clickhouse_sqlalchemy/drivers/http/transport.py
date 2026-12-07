@@ -14,6 +14,7 @@ from .utils import parse_tsv
 
 
 DEFAULT_DDL_TIMEOUT = None
+TYPED_RESULT_FORMAT = 'TabSeparatedWithNamesAndTypes'
 DATE_NULL = '0000-00-00'
 DATETIME_NULL = '0000-00-00 00:00:00'
 
@@ -113,7 +114,7 @@ class RequestsTransport(object):
         ch_settings = dict(ch_settings or {})
         self.ch_settings = ch_settings
 
-        self.ch_settings['default_format'] = 'TabSeparatedWithNamesAndTypes'
+        self.ch_settings['default_format'] = TYPED_RESULT_FORMAT
 
         ddl_timeout = kwargs.pop('ddl_timeout', DEFAULT_DDL_TIMEOUT)
         if ddl_timeout is not None:
@@ -127,17 +128,38 @@ class RequestsTransport(object):
 
     def execute(self, query, params=None):
         """
-        Query is returning rows and these rows should be parsed or
-        there is nothing to return.
+        Parse a typed response, or return nothing for an empty response.
+
+        Without X-ClickHouse-Format (e.g. behind a proxy), assume the
+        requested default. The body alone cannot distinguish typed TSV
+        headers from arbitrary data rows, so custom formats require raw().
         """
         r = self._send(query, params=params, stream=True)
+        headers = getattr(r, 'headers', None) or {}
+        result_format = headers.get('X-ClickHouse-Format')
+        if result_format is not None and result_format.lower() not in (
+            TYPED_RESULT_FORMAT.lower(), 'tsvwithnamesandtypes',
+        ):
+            raise self._result_error(
+                r,
+                'Unsupported ClickHouse HTTP result format '
+                f'{result_format!r}; expected {TYPED_RESULT_FORMAT}. '
+                'Use raw() for other formats.',
+            )
+
         lines = r.iter_lines()
-        try:
-            names = parse_tsv(next(lines), self.unicode_errors)
-            types = parse_tsv(next(lines), self.unicode_errors)
-        except StopIteration:
+        first_line = next(lines, None)
+        if first_line is None:
             # Empty result; e.g. a DDL request.
             return
+
+        names = parse_tsv(first_line, self.unicode_errors)
+        types = parse_tsv(next(lines, b''), self.unicode_errors)
+        if len(names) != len(types) or not all(types):
+            raise self._result_error(
+                r, 'Invalid ClickHouse HTTP result metadata; '
+                f'expected names and types in {TYPED_RESULT_FORMAT}.',
+            )
 
         convs = [_get_type(type_) for type_ in types]
 
@@ -149,6 +171,14 @@ class RequestsTransport(object):
                 (conv(x) if conv else x)
                 for x, conv in zip(parse_tsv(line, self.unicode_errors), convs)
             ]
+
+    @staticmethod
+    def _result_error(response, message):
+        # Do not leave an unread streamed response holding a connection.
+        close = getattr(response, 'close', None)
+        if close is not None:
+            close()
+        return DatabaseException(HTTPException(message))
 
     def raw(self, query, params=None, stream=False):
         """
