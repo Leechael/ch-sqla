@@ -1,3 +1,4 @@
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -9,7 +10,7 @@ from alembic.autogenerate.api import (
 from alembic.autogenerate import comparators
 from alembic.config import Config
 from alembic.ddl.impl import DefaultImpl
-from alembic.operations import ops
+from alembic.operations import Operations, ops
 from alembic.operations.ops import CreateTableOp
 from alembic.runtime.environment import EnvironmentContext
 from alembic.runtime.migration import MigrationContext
@@ -151,6 +152,25 @@ def test_create_table_autogenerate_renders_clickhouse_engine():
         rendered.index("clickhouse_sqlalchemy.engines.MergeTree")
         < rendered.index("clickhouse_cluster")
     )
+
+
+def test_create_table_operation_compiles_clickhouse_engine():
+    output = StringIO()
+    context = MigrationContext.configure(
+        dialect_name='clickhouse',
+        opts={'as_sql': True, 'output_buffer': output}
+    )
+
+    Operations(context).create_table(
+        'events',
+        Column('id', types.UInt64),
+        engines.MergeTree(order_by='id')
+    )
+
+    ddl = output.getvalue()
+    assert 'CREATE TABLE events' in ddl
+    assert 'ENGINE = MergeTree()' in ddl
+    assert 'ORDER BY id' in ddl
 
 
 def _compare_reflected_column(monkeypatch, reflected_type, column, **opts):
