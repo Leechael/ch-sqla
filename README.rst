@@ -1,44 +1,47 @@
-ch-sqla (ClickHouse SQLAlchemy Community Fork)
-==============================================
+ch-sqla
+=======
 
 .. image:: https://img.shields.io/pypi/v/ch-sqla.svg
    :target: https://pypi.org/project/ch-sqla/
    :alt: PyPI version
 
-``ch-sqla`` is a maintained community fork of `clickhouse-sqlalchemy <https://github.com/xzkostyan/clickhouse-sqlalchemy>`_.
-It is published on PyPI as **ch-sqla** while keeping the ``clickhouse_sqlalchemy``
-Python import package and ``clickhouse://`` / ``clickhouse+http://`` /
-``clickhouse+native://`` / ``clickhouse+asynch://`` dialect URLs for drop-in
-compatibility.
+.. image:: https://img.shields.io/pypi/pyversions/ch-sqla.svg
+   :target: https://pypi.org/project/ch-sqla/
+   :alt: Python versions
 
-The upstream repository has been inactive for an extended period, while the
-async driver path and newer SQLAlchemy releases accumulated breaking changes.
-This fork exists to keep the dialect working for production users who depend on
-ClickHouse with SQLAlchemy 2.0.
+.. image:: https://img.shields.io/github/license/Leechael/clickhouse-sqlalchemy.svg
+   :target: https://github.com/Leechael/clickhouse-sqlalchemy/blob/main/LICENSE
+   :alt: License
 
-Notable differences from upstream
----------------------------------
+ClickHouse dialect for SQLAlchemy 2.0 and Alembic.
 
-- **Active maintenance** of the ``clickhouse+asynch`` async native (TCP) driver.
-- **SQLAlchemy 2.0.44+ compatibility** via async cursor soft-close support.
-- **DateTime64 precision preserved** for bound parameters in the async driver.
-- **LEFT JOIN null semantics aligned** with SQLAlchemy expectations
-  (``join_use_nulls=1`` default for the asynch dialect).
-- **Autocommit transaction semantics** declared explicitly; ClickHouse does not
-  provide general SQL transactions, and the dialect reflects that instead of
-  pretending otherwise.
-- **Maintained ``ch-asyncio`` (``asynch``) dependency** backed by
-  `Leechael/asynch <https://github.com/Leechael/asynch>`_.
+``ch-sqla`` is an actively maintained continuation of
+`clickhouse-sqlalchemy <https://github.com/xzkostyan/clickhouse-sqlalchemy>`_.
+It is published on PyPI as **ch-sqla** while keeping the
+``clickhouse_sqlalchemy`` Python import package and all SQLAlchemy dialect URLs
+(``clickhouse://``, ``clickhouse+http://``, ``clickhouse+native://``,
+``clickhouse+asynch://``) unchanged for drop-in compatibility.
 
-Supported drivers
------------------
+Highlights
+----------
 
-- **native** (TCP) via `clickhouse-driver <https://github.com/mymarilyn/clickhouse-driver>`_
-- **async native** (TCP) via `ch-asyncio <https://pypi.org/project/ch-asyncio/>`_ (`Leechael/asynch <https://github.com/Leechael/asynch>`_)
-- **http** via requests
+- **SQLAlchemy 2.0 native**: tested across SQLAlchemy 2.0.x (including 2.0.44+
+  async cursor soft-close support).
+- **Three ClickHouse transports**:
+  - **HTTP** (``clickhouse://``, ``clickhouse+http://``) via ``requests``
+  - **Native TCP** (``clickhouse+native://``) via `clickhouse-driver <https://github.com/mymarilyn/clickhouse-driver>`_
+  - **Async Native TCP** (``clickhouse+asynch://``) via `ch-asyncio <https://pypi.org/project/ch-asyncio/>`_ (`Leechael/asynch <https://github.com/Leechael/asynch>`_)
+- **ClickHouse-aware DDL, queries, and reflection**: MergeTree family engines,
+  ``FINAL``, ``SAMPLE``, ``ARRAY JOIN``, ``LIMIT BY``, ``WITH TOTALS``, and
+  Alembic migration support.
+- **Reliable datetime & NULL semantics**: preserves ``DateTime64`` sub-second
+  precision, sets ``join_use_nulls=1`` by default on ``clickhouse+asynch``, and
+  declares ClickHouse's autocommit semantics explicitly.
+- **Optional Pendulum result types**: opt into ``PendulumDateTime`` /
+  ``PendulumDateTime64`` with ``ch-sqla[pendulum]``.
 
 Installation
-============
+------------
 
 Install from PyPI:
 
@@ -58,106 +61,124 @@ To install the latest unreleased ``main`` branch from GitHub:
 
     pip install "ch-sqla @ git+https://github.com/Leechael/clickhouse-sqlalchemy.git@main"
 
-The Python import package remains ``clickhouse_sqlalchemy`` and all SQLAlchemy
-dialect entry points remain unchanged. Do not install both upstream
-``clickhouse-sqlalchemy`` and ``ch-sqla`` in the same Python environment.
+Migrating from upstream ``clickhouse-sqlalchemy``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Usage
-=====
+``ch-sqla`` keeps the ``clickhouse_sqlalchemy`` module name and dialect entry
+points so existing code and connection URLs continue to work without changes:
 
-SQLAlchemy 2.0 style (recommended)
-----------------------------------
+.. code-block:: bash
+
+    pip uninstall clickhouse-sqlalchemy asynch
+    pip install ch-sqla
+
+.. note::
+
+    Do not install both upstream ``clickhouse-sqlalchemy`` and ``ch-sqla`` in
+    the same Python environment, as both provide the ``clickhouse_sqlalchemy``
+    package and ``clickhouse.*`` SQLAlchemy dialect entry points.
+
+Dialect URLs
+------------
+
+===========================  ==============================
+URL scheme                   Driver
+===========================  ==============================
+``clickhouse://...``         HTTP (``requests``)
+``clickhouse+http://...``    HTTP (``requests``)
+``clickhouse+native://...``  Native TCP (``clickhouse-driver``)
+``clickhouse+asynch://...``  Async Native TCP (``ch-asyncio``)
+===========================  ==============================
+
+Quick Start
+-----------
+
+Sync (SQLAlchemy 2.0)
+~~~~~~~~~~~~~~~~~~~~~
 
 .. code-block:: python
 
-    from sqlalchemy import create_engine, Column, MetaData, func
-    from sqlalchemy.orm import declarative_base, Session
+    from datetime import date, timedelta
 
-    from clickhouse_sqlalchemy import (
-        Table, types, engines
-    )
+    from sqlalchemy import create_engine, func, insert, select
+    from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-    uri = 'clickhouse+native://localhost/default'
+    from clickhouse_sqlalchemy import engines, types
 
-    engine = create_engine(uri)
-    metadata = MetaData()
-    Base = declarative_base(metadata=metadata)
+
+    class Base(DeclarativeBase):
+        pass
+
 
     class Rate(Base):
         __tablename__ = 'rate'
 
-        day = Column(types.Date, primary_key=True)
-        value = Column(types.Int32)
+        day: Mapped[date] = mapped_column(types.Date, primary_key=True)
+        value: Mapped[int] = mapped_column(types.Int32)
 
         __table_args__ = (
             engines.Memory(),
         )
 
+
+    engine = create_engine('clickhouse+native://localhost/default')
+
     with engine.begin() as conn:
         Base.metadata.create_all(conn)
 
+    today = date.today()
+    rows = [
+        {'day': today - timedelta(days=i), 'value': 200 - i}
+        for i in range(100)
+    ]
+
     with Session(engine) as session:
-        from datetime import date, timedelta
+        session.execute(insert(Rate), rows)
 
-        today = date.today()
-        rates = [
-            {'day': today - timedelta(i), 'value': 200 - i}
-            for i in range(100)
-        ]
+        count = session.scalar(
+            select(func.count(Rate.day)).where(Rate.day > today - timedelta(days=20))
+        )
 
-        session.execute(Rate.__table__.insert(), rates)
-        session.commit()
-
-        count = session.query(func.count(Rate.day)) \
-            .filter(Rate.day > today - timedelta(20)) \
-            .scalar()
-
-Async usage (``clickhouse+asynch``)
------------------------------------
+Async (``clickhouse+asynch``)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. code-block:: python
 
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
-    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    async_uri = 'clickhouse+asynch://localhost/default'
-
-    async_engine = create_async_engine(async_uri)
-    async_session = sessionmaker(async_engine, class_=AsyncSession)
+    async_engine = create_async_engine('clickhouse+asynch://localhost/default')
+    async_session = async_sessionmaker(async_engine, expire_on_commit=False)
 
     async with async_session() as session:
         result = await session.execute(select(Rate).limit(10))
-        rows = result.scalars().all()
+        rates = result.scalars().all()
 
-Dialect aliases
----------------
-
-- ``clickhouse://...``  → HTTP driver
-- ``clickhouse+http://...``  → HTTP driver
-- ``clickhouse+native://...``  → Native (TCP) driver
-- ``clickhouse+asynch://...``  → Async native (TCP) driver
+    await async_engine.dispose()
 
 Documentation
-=============
+-------------
 
-Upstream documentation is available at https://clickhouse-sqlalchemy.readthedocs.io.
-This fork tracks the same API surface; differences are noted in the sections
-above.
+- `Installation <docs/installation.rst>`_
+- `Quickstart <docs/quickstart.rst>`_
+- `Connection & Drivers <docs/connection.rst>`_
+- `Features <docs/features.rst>`_
+- `Types <docs/types.rst>`_
+- `Alembic Migrations <docs/migrations.rst>`_
+- Upstream API reference: https://clickhouse-sqlalchemy.readthedocs.io
 
 Development
-===========
+-----------
 
-This fork is managed with `PDM <https://pdm-project.org/>`_. Install the
-development dependency groups before running tests or local checks:
+This project is managed with `PDM <https://pdm-project.org/>`_. Install
+development dependencies:
 
 .. code-block:: bash
 
     python -m pip install pdm
     pdm install -G test -G lint -G coverage -G docs
 
-Git hooks are managed by `prek <https://prek.j178.dev/>`_. Install the
-pre-commit hook once per checkout:
+Git hooks are managed by `prek <https://prek.j178.dev/>`_:
 
 .. code-block:: bash
 
@@ -168,16 +189,15 @@ Common development commands:
 .. code-block:: bash
 
     pdm run fmt          # whitespace, EOF and line-ending fixers
-    pdm run lint         # flake8 checks for package and maintained tests
+    pdm run lint         # flake8 checks
     pdm run prek-all     # all configured pre-commit hooks
     pdm run test         # full pytest suite
     pdm run test-alembic # focused Alembic suite
     pdm run docs         # build Sphinx docs
     pdm build            # build sdist and wheel
 
-Tests use the ``test-clickhouse-sqlalchemy`` database by default. The test
-setup drops and recreates it automatically, so it does not need to exist before
-the suite runs. Local ClickHouse connection overrides can be placed in
+Tests use the ``test-clickhouse-sqlalchemy`` database by default (dropped and
+recreated automatically). Local ClickHouse connection overrides can be placed in
 ``.env.test``:
 
 .. code-block:: bash
@@ -187,14 +207,11 @@ the suite runs. Local ClickHouse connection overrides can be placed in
 
 Supported variables include ``TEST_CLICKHOUSE_HOST``, ``TEST_CLICKHOUSE_PORT``,
 ``TEST_CLICKHOUSE_HTTP_PORT``, ``TEST_CLICKHOUSE_DATABASE``,
-``TEST_CLICKHOUSE_USER``, ``TEST_CLICKHOUSE_PASSWORD`` and
-``TEST_ENV_FILE``. Tests also set ``wait_for_async_insert=1`` for deterministic
-read-after-write assertions when ClickHouse async inserts are enabled.
+``TEST_CLICKHOUSE_USER``, ``TEST_CLICKHOUSE_PASSWORD`` and ``TEST_ENV_FILE``.
 
-License
-=======
+License & Credits
+-----------------
 
-Distributed under the `MIT license <http://www.opensource.org/licenses/mit-license.php>`_.
+Distributed under the `MIT license <LICENSE>`_.
 
-Original work by Konstantin Lebedev.
-Fork maintained by Leechael.
+Original work by Konstantin Lebedev. Maintained by Leechael.
