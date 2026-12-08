@@ -1,10 +1,13 @@
 from datetime import datetime
 
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, patch
 from sqlalchemy import text
+from sqlalchemy.util.concurrency import greenlet_spawn
 
-from clickhouse_sqlalchemy.drivers.asynch.connector import AsyncAdapt_asynch_dbapi
+from clickhouse_sqlalchemy.drivers.asynch.connector import (
+    AsyncAdapt_asynch_dbapi,
+)
 from tests.drivers.asynch._core_query_helpers import (
     _drop,
     _engine,
@@ -75,19 +78,29 @@ class FakeAsynch:
                 self._kwargs = kwargs
 
 
-def test_connect_injects_join_use_nulls_by_default():
+@pytest.mark.asyncio
+async def test_connect_injects_join_use_nulls_by_default():
     dbapi = AsyncAdapt_asynch_dbapi(FakeAsynch)
     with patch.object(dbapi.asynch.connection, "Connection") as mock_conn_cls:
-        dbapi.connect("dsn", settings={"async_insert": 1})
+        mock_conn_cls.return_value.connect = AsyncMock()
+        await greenlet_spawn(
+            dbapi.connect, "dsn", settings={"async_insert": 1}
+        )
+        mock_conn_cls.return_value.connect.assert_awaited_once_with()
         call_kwargs = mock_conn_cls.call_args.kwargs
         assert call_kwargs["settings"]["join_use_nulls"] == 1
         assert call_kwargs["settings"]["async_insert"] == 1
 
 
-def test_connect_preserves_explicit_join_use_nulls():
+@pytest.mark.asyncio
+async def test_connect_preserves_explicit_join_use_nulls():
     dbapi = AsyncAdapt_asynch_dbapi(FakeAsynch)
     with patch.object(dbapi.asynch.connection, "Connection") as mock_conn_cls:
-        dbapi.connect("dsn", settings={"join_use_nulls": 0})
+        mock_conn_cls.return_value.connect = AsyncMock()
+        await greenlet_spawn(
+            dbapi.connect, "dsn", settings={"join_use_nulls": 0}
+        )
+        mock_conn_cls.return_value.connect.assert_awaited_once_with()
         call_kwargs = mock_conn_cls.call_args.kwargs
         assert call_kwargs["settings"]["join_use_nulls"] == 0
 
