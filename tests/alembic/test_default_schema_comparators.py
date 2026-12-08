@@ -222,14 +222,38 @@ def test_autogenerate_has_no_nullable_diff_for_matching_array(
     assert _compare_reflected_column(monkeypatch, reflected, column) == []
 
 
+def test_autogenerate_keeps_explicit_nullable_true_for_matching_array(
+        monkeypatch,
+):
+    column = Column(
+        'value', types.Array(types.Nullable(types.Int64)), nullable=True,
+    )
+
+    [[diff]] = _compare_reflected_column(
+        monkeypatch, 'Array(Nullable(Int64))', column,
+    )
+
+    assert diff[:4] == ('modify_nullable', None, 'samples', 'value')
+    assert diff[-2:] == (False, True)
+
+
 @pytest.mark.parametrize('nested', [False, True])
 @pytest.mark.parametrize('make_nullable', [False, True])
+@pytest.mark.parametrize('low_cardinality', [False, True])
 def test_autogenerate_reports_array_element_nullability_as_type_change(
-        monkeypatch, nested, make_nullable
+        monkeypatch, nested, make_nullable, low_cardinality,
 ):
-    item_type = types.Nullable(types.Int64) if make_nullable else types.Int64
+    item_type = types.String if low_cardinality else types.Int64
+    reflected_item = item_type.__name__
+    if make_nullable:
+        item_type = types.Nullable(item_type)
+    else:
+        reflected_item = 'Nullable({})'.format(reflected_item)
+    if low_cardinality:
+        item_type = types.LowCardinality(item_type)
+        reflected_item = 'LowCardinality({})'.format(reflected_item)
     array_type = types.Array(item_type)
-    reflected = 'Array(Int64)' if make_nullable else 'Array(Nullable(Int64))'
+    reflected = 'Array({})'.format(reflected_item)
     if nested:
         array_type = types.Array(array_type)
         reflected = 'Array({})'.format(reflected)

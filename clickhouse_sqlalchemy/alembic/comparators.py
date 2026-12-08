@@ -101,6 +101,11 @@ def _compare_array_column(
     ):
         conn_type = conn_type.item_type_impl
         metadata_type = metadata_type.item_type_impl
+    if isinstance(conn_type, types.LowCardinality) and isinstance(
+            metadata_type, types.LowCardinality
+    ):
+        conn_type = conn_type.nested_type
+        metadata_type = metadata_type.nested_type
     if isinstance(conn_type, types.Nullable) != isinstance(
             metadata_type, types.Nullable
     ):
