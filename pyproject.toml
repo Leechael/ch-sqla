@@ -3,7 +3,7 @@ requires = ["pdm-backend"]
 build-backend = "pdm.backend"
 
 [project]
-name = "clickhouse-sqlalchemy"
+name = "ch-sqla"
 version = "0.3.3rc6"
 description = "Simple ClickHouse SQLAlchemy Dialect"
 readme = "README.rst"
@@ -15,7 +15,7 @@ authors = [
 maintainers = [
     {name = "Leechael"},
 ]
-keywords = ["ClickHouse", "db", "database", "cloud", "analytics"]
+keywords = ["ClickHouse", "ch-sqla", "sqlalchemy", "db", "database", "cloud", "analytics"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
@@ -48,7 +48,7 @@ pendulum = ["pendulum>=3.0"]
 
 [project.urls]
 Documentation = "https://clickhouse-sqlalchemy.readthedocs.io"
-Changes = "https://github.com/Leechael/clickhouse-sqlalchemy/blob/master/CHANGELOG.md"
+Changes = "https://github.com/Leechael/clickhouse-sqlalchemy/blob/main/CHANGELOG.md"
 Repository = "https://github.com/Leechael/clickhouse-sqlalchemy"
 Upstream = "https://github.com/xzkostyan/clickhouse-sqlalchemy"
 

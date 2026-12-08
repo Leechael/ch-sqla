@@ -1,7 +1,15 @@
-ClickHouse SQLAlchemy (Community Fork)
-======================================
+ch-sqla (ClickHouse SQLAlchemy Community Fork)
+==============================================
 
-This is a maintained community fork of `clickhouse-sqlalchemy <https://github.com/xzkostyan/clickhouse-sqlalchemy>`_.
+.. image:: https://img.shields.io/pypi/v/ch-sqla.svg
+   :target: https://pypi.org/project/ch-sqla/
+   :alt: PyPI version
+
+``ch-sqla`` is a maintained community fork of `clickhouse-sqlalchemy <https://github.com/xzkostyan/clickhouse-sqlalchemy>`_.
+It is published on PyPI as **ch-sqla** while keeping the ``clickhouse_sqlalchemy``
+Python import package and ``clickhouse://`` / ``clickhouse+http://`` /
+``clickhouse+native://`` / ``clickhouse+asynch://`` dialect URLs for drop-in
+compatibility.
 
 The upstream repository has been inactive for an extended period, while the
 async driver path and newer SQLAlchemy releases accumulated breaking changes.
@@ -19,26 +27,40 @@ Notable differences from upstream
 - **Autocommit transaction semantics** declared explicitly; ClickHouse does not
   provide general SQL transactions, and the dialect reflects that instead of
   pretending otherwise.
-- **Maintained ``asynch`` dependency** pinned to the current
-  ``Leechael/asynch`` upstream commit used by this fork.
+- **Maintained ``ch-asyncio`` (``asynch``) dependency** backed by
+  `Leechael/asynch <https://github.com/Leechael/asynch>`_.
 
 Supported drivers
 -----------------
 
 - **native** (TCP) via `clickhouse-driver <https://github.com/mymarilyn/clickhouse-driver>`_
-- **async native** (TCP) via the maintained `asynch <https://github.com/Leechael/asynch>`_
+- **async native** (TCP) via `ch-asyncio <https://pypi.org/project/ch-asyncio/>`_ (`Leechael/asynch <https://github.com/Leechael/asynch>`_)
 - **http** via requests
 
 Installation
 ============
 
+Install from PyPI:
+
 .. code-block:: bash
 
-    pip install "clickhouse-sqlalchemy @ git+https://github.com/Leechael/clickhouse-sqlalchemy.git@master"
+    pip install ch-sqla
 
-This fork is not published to PyPI yet. Install it directly from GitHub. The
-async driver requires the maintained ``Leechael/asynch`` package, which is
-declared as a pinned Git dependency in this fork's ``pyproject.toml``.
+With optional `Pendulum <https://pendulum.eustace.io/>`_ datetime result types:
+
+.. code-block:: bash
+
+    pip install "ch-sqla[pendulum]"
+
+To install the latest unreleased ``main`` branch from GitHub:
+
+.. code-block:: bash
+
+    pip install "ch-sqla @ git+https://github.com/Leechael/clickhouse-sqlalchemy.git@main"
+
+The Python import package remains ``clickhouse_sqlalchemy`` and all SQLAlchemy
+dialect entry points remain unchanged. Do not install both upstream
+``clickhouse-sqlalchemy`` and ``ch-sqla`` in the same Python environment.
 
 Usage
 =====
