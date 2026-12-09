@@ -4,6 +4,8 @@ from sqlalchemy.sql.schema import ColumnCollectionMixin, SchemaItem, Constraint
 
 class Engine(Constraint):
     __visit_name__ = 'engine'
+    # Engine has its own read-only name and does not call Constraint.__init__.
+    _type_bound = False
 
     def __init__(self, *args, **kwargs):
         pass

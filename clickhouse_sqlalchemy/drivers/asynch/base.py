@@ -18,9 +18,14 @@ VERSION = (0, 0, 1, None)
 class ClickHouseAsynchExecutionContext(ClickHouseExecutionContext):
     def create_server_side_cursor(self):
         options = self.execution_options
+        # SQLAlchemy's buffered cursor also requires a numeric buffer size.
+        max_row_buffer = options.get('max_row_buffer')
+        if max_row_buffer is None:
+            max_row_buffer = 1000
+
         # asynch writes the max_block_size option into settings in place,
         # using zero when the option is missing.
-        settings = dict(options.get('settings', {}))
+        settings = dict(options.get('settings') or {})
         if 'max_block_size' in options:
             max_block_size = options['max_block_size']
         elif 'max_block_size' in settings:
@@ -28,10 +33,11 @@ class ClickHouseAsynchExecutionContext(ClickHouseExecutionContext):
         else:
             connection = self._dbapi_connection.driver_connection
             max_block_size = connection._connection.settings.get(
-                'max_block_size', options.get('max_row_buffer', 1000)
+                'max_block_size', max_row_buffer
             )
         self.execution_options = options.union({
             'max_block_size': max_block_size,
+            'max_row_buffer': max_row_buffer,
             'settings': settings,
             'stream_results': True,
         })

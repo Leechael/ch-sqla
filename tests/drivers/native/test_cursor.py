@@ -1,7 +1,11 @@
 import uuid
+from types import SimpleNamespace
+from unittest.mock import Mock
 
-from sqlalchemy import text
+import pytest
+from sqlalchemy import bindparam, column, create_engine, table, text
 
+from clickhouse_sqlalchemy.drivers.native.connector import Connection, Cursor
 from tests.testcase import NativeSessionTestCase
 from tests.util import require_server_version
 
@@ -60,3 +64,120 @@ class CursorTestCase(NativeSessionTestCase):
             ), execution_options={'query_id': query_id}
         )
         self.assertEqual(rv.fetchall()[0][0], query_id)
+
+
+@pytest.fixture
+def offline_native_connection(monkeypatch):
+    transport = Mock(spec=Connection.transport_cls)
+    monkeypatch.setattr(
+        Connection.transport_cls, 'from_url', lambda _: transport
+    )
+    engine = create_engine('clickhouse+native://')
+    monkeypatch.setattr(engine.dialect, 'initialize', lambda _: None)
+    try:
+        with engine.connect() as connection:
+            yield connection, transport
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture(params=['update', 'delete'])
+def mutation_statement(request):
+    items = table('items', column('id'), column('value'))
+    if request.param == 'update':
+        statement = items.update().values(value=2)
+    else:
+        statement = items.delete()
+    return statement.where(items.c.id == bindparam('target_id'))
+
+
+def test_compiled_batch_mutation_is_rejected(
+    offline_native_connection, mutation_statement
+):
+    connection, transport = offline_native_connection
+
+    with pytest.raises(NotImplementedError, match='Execute each mutation'):
+        connection.execute(
+            mutation_statement, [{'target_id': 1}, {'target_id': 2}]
+        )
+
+    transport.execute.assert_not_called()
+    transport.execute_iter.assert_not_called()
+
+
+@pytest.mark.parametrize('operation', [
+    'ALTER TABLE items UPDATE value=2 WHERE id=%(id)s',
+    '/* INSERT */\n-- comment\n aLtEr TABLE items DELETE WHERE id=%(id)s',
+    '/* outer /* inner */ INSERT */ '
+    'UPDATE items SET value=2 WHERE id=%(id)s',
+    '#! comment\n \ufeffDeLeTe FROM items WHERE id=%(id)s',
+])
+def test_raw_batch_mutation_is_rejected(operation):
+    transport = Mock(spec=Connection.transport_cls)
+    cursor = Cursor(SimpleNamespace(transport=transport))
+
+    with pytest.raises(NotImplementedError, match='Execute each mutation'):
+        cursor.executemany(operation, [{'id': 1}, {'id': 2}])
+
+    assert transport.mock_calls == []
+
+
+@pytest.mark.parametrize('params', [{'target_id': 1}, [{'target_id': 1}]])
+def test_single_mutation_uses_ordinary_driver_execution(
+    offline_native_connection, mutation_statement, params
+):
+    connection, transport = offline_native_connection
+    transport.execute.return_value = ([], [])
+
+    result = connection.execute(mutation_statement, params)
+
+    transport.execute.assert_called_once()
+    args, kwargs = transport.execute.call_args
+    assert args[0].startswith('ALTER TABLE items ')
+    assert kwargs['params']['target_id'] == 1
+    assert kwargs['with_column_types'] is True
+    assert result.rowcount == -1
+    assert result.fetchall() == []
+
+
+@pytest.mark.parametrize('params', [None, []])
+def test_mutation_without_parameter_sets_still_executes(
+    offline_native_connection, params
+):
+    connection, transport = offline_native_connection
+    transport.execute.return_value = ([], [])
+
+    statement = text('ALTER TABLE items DELETE WHERE id=1')
+    result = connection.execute(statement, params)
+
+    transport.execute.assert_called_once()
+    assert transport.execute.call_args.kwargs['params'] == {}
+    assert transport.execute.call_args.kwargs['with_column_types'] is True
+    assert result.rowcount == -1
+
+
+@pytest.mark.parametrize('raw', [False, True])
+def test_batch_insert_uses_driver_insert_protocol(
+    offline_native_connection, raw
+):
+    connection, transport = offline_native_connection
+    transport.execute.return_value = 2
+    rows = [{'id': 1}, {'id': 2}]
+    if raw:
+        sql = (
+            '/* outer /* inner */ DELETE */\n-- UPDATE\n# comment\n'
+            'iNsErT INTO items (id) VALUES'
+        )
+        result = connection.exec_driver_sql(sql, rows)
+    else:
+        sql = 'INSERT INTO items (id) VALUES'
+        statement = table('items', column('id')).insert()
+        result = connection.execute(statement, rows)
+
+    transport.execute.assert_called_once()
+    args, kwargs = transport.execute.call_args
+    assert args[0].rstrip() == sql
+    assert kwargs['params'] == rows
+    assert 'with_column_types' not in kwargs
+    assert result.rowcount == 2
+    assert result.fetchall() == []

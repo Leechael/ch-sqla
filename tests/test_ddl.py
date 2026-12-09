@@ -1,13 +1,38 @@
-from sqlalchemy import Column, event, func, text, select, inspect, ForeignKey
-from sqlalchemy.sql.ddl import CreateTable, CreateColumn
+from alembic.ddl.base import AddColumn
+from sqlalchemy import (
+    Column, event, func, text, select, inspect, ForeignKey, MetaData
+)
+from sqlalchemy.sql.ddl import CreateTable
 
 from clickhouse_sqlalchemy import (
     types, engines, Table, get_declarative_base, MaterializedView
 )
+from clickhouse_sqlalchemy.drivers.base import clickhouse_dialect
 from clickhouse_sqlalchemy.sql.ddl import DropTable
 from tests.testcase import BaseTestCase
 from tests.session import mocked_engine
 from tests.util import require_server_version
+
+
+def test_create_table_omits_after_without_changing_add_column():
+    first = Column('x1', types.Int8)
+    after = text('x1')
+    column = Column('x2', types.Int8, nullable=False, clickhouse_after=after)
+    table = Table('t1', MetaData(), first, column, engines.Memory())
+    add_column = AddColumn(table.name, column)
+    expected_add = 'ALTER TABLE t1 ADD COLUMN x2 Int8 AFTER x1'
+
+    assert str(add_column.compile(dialect=clickhouse_dialect)) == expected_add
+
+    create_sql = str(CreateTable(table).compile(dialect=clickhouse_dialect))
+    assert ' '.join(create_sql.split()) == (
+        'CREATE TABLE t1 ( x1 Int8, x2 Int8 ) ENGINE = Memory'
+    )
+
+    assert str(add_column.compile(dialect=clickhouse_dialect)) == expected_add
+    assert column.dialect_kwargs['clickhouse_after'] is after
+    assert column.nullable is False
+    assert not first.dialect_options
 
 
 class DDLTestCase(BaseTestCase):
@@ -270,16 +295,6 @@ class DDLTestCase(BaseTestCase):
             'x Int8, '
             'dt DateTime DEFAULT now()) '
             'ENGINE = Memory'
-        )
-
-    def test_add_column(self):
-        col = Column(
-            'x2', types.Int8, nullable=True, clickhouse_after=text('x1')
-        )
-
-        self.assertEqual(
-            self.compile(CreateColumn(col)),
-            'x2 Int8 AFTER x1'
         )
 
     def test_create_table_tuple(self):

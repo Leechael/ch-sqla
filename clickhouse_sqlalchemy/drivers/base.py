@@ -3,8 +3,11 @@ import re
 import weakref
 from collections.abc import Mapping
 
+from asynch.errors import ServerException as AsynchServerException
+from clickhouse_driver.errors import ErrorCodes
+from clickhouse_driver.errors import ServerException as NativeServerException
 from sqlalchemy import (
-    schema, select, text, type_coerce, types as sqltypes, util as sa_util,
+    exc, schema, select, text, type_coerce, types as sqltypes, util as sa_util,
 )
 from sqlalchemy.engine import default, reflection
 from sqlalchemy.sql import (
@@ -17,6 +20,7 @@ from sqlalchemy.util import (
 from .compilers.ddlcompiler import ClickHouseDDLCompiler
 from .compilers.sqlcompiler import ClickHouseSQLCompiler
 from .compilers.typecompiler import ClickHouseTypeCompiler
+from .http.exceptions import HTTPException
 from .reflection import ClickHouseInspector
 from .util import (
     _split_option,
@@ -24,6 +28,7 @@ from .util import (
     parse_string_literal,
 )
 from .. import types
+from ..exceptions import DatabaseException
 
 # Column specifications
 colspecs = {}
@@ -33,6 +38,25 @@ _flatten_nested_set_re = re.compile(
     r'^\s*SET\s+(.+?)\s*;?\s*$',
     re.IGNORECASE | re.DOTALL,
 )
+
+_missing_table_codes = (ErrorCodes.UNKNOWN_TABLE, ErrorCodes.UNKNOWN_DATABASE)
+_http_error_code_re = re.compile(
+    r'^\s*Code:\s*([0-9]{1,3})\.\s+DB::Exception:'
+)
+
+
+def _is_missing_table_error(error):
+    if isinstance(error, exc.DBAPIError):
+        error = error.orig
+    if isinstance(error, DatabaseException):
+        error = error.orig
+    if isinstance(error, (NativeServerException, AsynchServerException)):
+        return error.code in _missing_table_codes
+    if isinstance(error, HTTPException):
+        # HTTPException.code is the HTTP status, not the ClickHouse code.
+        match = _http_error_code_re.match(str(error))
+        return match is not None and int(match[1]) in _missing_table_codes
+    return False
 
 
 # Type converters
@@ -82,6 +106,7 @@ ischema_names = {
     'IntervalQuarter': types.IntervalQuarter,
     'Nothing': types.Nothing,
     'Null': types.Null,
+    'JSON': types.JSON,
     'Object(\'json\')': types.JSON,
     '_array': types.Array,
     '_nullable': types.Nullable,
@@ -201,6 +226,8 @@ class ClickHouseDialect(default.DefaultDialect):
     supports_sane_multi_rowcount = False
     supports_native_decimal = True
     supports_native_boolean = True
+    # ClickHouse's / already performs true division.
+    div_is_floordiv = False
     non_native_boolean_check_constraint = False
     supports_alter = True
     supports_sequences = False
@@ -245,6 +272,7 @@ class ClickHouseDialect(default.DefaultDialect):
             'materialized': None,
             'alias': None,
             'after': None,
+            'cluster': None,
         }),
     ]
 
@@ -312,7 +340,17 @@ class ClickHouseDialect(default.DefaultDialect):
         else:
             qualified_name = quote(table_name)
         query = 'DESCRIBE TABLE {}'.format(qualified_name)
-        rows = self._execute(connection, query)
+        try:
+            rows = list(self._execute(connection, query))
+        except (
+            exc.DBAPIError, DatabaseException, NativeServerException,
+            AsynchServerException,
+        ) as error:
+            if (not isinstance(table_name, elements.TextClause)
+                    and _is_missing_table_error(error)):
+                name = f'{schema}.{table_name}' if schema else table_name
+                raise exc.NoSuchTableError(name) from error
+            raise
 
         return [
             self._get_column_info(
@@ -474,6 +512,8 @@ class ClickHouseDialect(default.DefaultDialect):
         elif spec.startswith('DateTime'):
             coltype = self.ischema_names['DateTime']
             return coltype(*self._parse_detetime_params(spec))
+        elif spec.startswith('JSON(') and spec.endswith(')'):
+            return self.ischema_names['JSON']
         else:
             try:
                 return self.ischema_names[spec]

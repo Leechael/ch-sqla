@@ -1,7 +1,23 @@
+from alembic.ddl import base
 from alembic.operations import Operations
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.ddl import CreateColumn
 
 from . import operations
+
+
+@compiles(base.AddColumn, 'clickhouse')
+def visit_add_column(element, compiler, **kw):
+    cluster = element.column.dialect_options['clickhouse']['cluster']
+    if not cluster:
+        return base.visit_add_column(element, compiler, **kw)
+
+    table = base.alter_table(compiler, element.table_name, element.schema)
+    column = base.add_column(
+        compiler, element.column,
+        if_not_exists=getattr(element, 'if_not_exists', None), **kw
+    )
+    return f'{table} ON CLUSTER {compiler.preparer.quote(cluster)} {column}'
 
 
 @Operations.implementation_for(operations.CreateMatViewOp)
