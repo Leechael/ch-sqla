@@ -8,8 +8,10 @@ from sqlalchemy import (
 )
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine.interfaces import ExecuteStyle
+from sqlalchemy.exc import SAWarning
 from sqlalchemy.sql import type_api
 from sqlalchemy.sql.ddl import CreateTable
+from sqlalchemy.types import NullType
 
 from clickhouse_sqlalchemy import Table, engines, types
 from clickhouse_sqlalchemy.drivers.asynch.base import ClickHouseDialect_asynch
@@ -34,6 +36,26 @@ class ComplexTypeReflectionTestCase(TestCase):
 
     def _get_type(self, spec, name='x'):
         return self.dialect._get_column_type(name, spec)
+
+    def test_reflect_json(self):
+        for spec in (
+            'JSON',
+            'JSON(max_dynamic_paths = 16, a.b UInt32)',
+            "Object('json')",
+        ):
+            with self.subTest(spec=spec):
+                self.assertIsInstance(
+                    type_api.to_instance(self._get_type(spec)), types.JSON
+                )
+
+    def test_reflect_unknown_json_like_types(self):
+        for spec in ('JSONB', 'JSONB(UInt32)', "Object('xml')"):
+            with self.subTest(spec=spec):
+                with self.assertWarnsRegex(
+                    SAWarning, 'Did not recognize type'
+                ):
+                    coltype = self._get_type(spec)
+                self.assertIsInstance(type_api.to_instance(coltype), NullType)
 
     def test_reflect_map_of_map_nullable_value(self):
         coltype = self._get_type(

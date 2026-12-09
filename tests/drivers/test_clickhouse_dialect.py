@@ -1,4 +1,10 @@
-from sqlalchemy import Column, create_engine, inspect, text
+from decimal import Decimal
+from operator import floordiv, truediv
+
+import pytest
+from sqlalchemy import (
+    Column, cast, column, create_engine, inspect, literal, select, text,
+)
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from clickhouse_sqlalchemy import make_session, engines, types, Table
@@ -11,6 +17,70 @@ from tests.config import (
 from tests.session import asynch_session
 from tests.util import with_native_and_http_sessions, require_server_version, \
     run_async
+
+
+@pytest.mark.parametrize('left_type, right_type', [
+    (types.Int32, types.Int32),
+    (types.Float64, types.Int32),
+    (types.Int32, types.Float64),
+    (types.Decimal(38, 18), types.Decimal(9, 2)),
+])
+@pytest.mark.parametrize('divide, sql', [
+    (truediv, 'lhs / rhs'),
+    (floordiv, 'FLOOR(lhs / rhs)'),
+])
+def test_division_compilation(left_type, right_type, divide, sql):
+    lhs = column('lhs', left_type)
+    rhs = column('rhs', right_type)
+
+    compiled = divide(lhs, rhs).compile(dialect=ClickHouseDialect())
+    assert str(compiled) == sql
+
+
+def _division_select():
+    # Cast strings so the server parses the full decimal precision.
+    lhs = cast(literal('1.000000000000000005'), types.Decimal(38, 18))
+    rhs = cast(literal('2'), types.Decimal(9, 2))
+    return select(
+        literal(5) / 2, literal(5) // 2,
+        literal(-5) / 2, literal(-5) // 2,
+        literal(5) / -2, literal(5) // -2,
+        literal(-5.5) / 2, literal(-5.5) // 2,
+        literal(5) / -2.0, literal(5) // -2.0,
+        lhs / rhs, lhs // rhs,
+    )
+
+
+def _assert_division_result(row):
+    assert row == (
+        2.5, 2, -2.5, -3, -2.5, -3, -2.75, -3, -2.5, -3,
+        Decimal('0.500000000000000002'), Decimal('0'),
+    )
+    assert isinstance(row[-2], Decimal)
+
+
+@pytest.mark.parametrize(
+    'uri', [system_http_uri, system_native_uri], ids=['http', 'native'],
+)
+def test_division_select(uri):
+    engine = create_engine(uri)
+    try:
+        with engine.connect() as connection:
+            result = connection.execute(_division_select())
+            _assert_division_result(result.one())
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_division_select_asynch():
+    engine = create_async_engine(system_asynch_uri)
+    try:
+        async with engine.connect() as connection:
+            result = await connection.execute(_division_select())
+            _assert_division_result(result.one())
+    finally:
+        await engine.dispose()
 
 
 @with_native_and_http_sessions

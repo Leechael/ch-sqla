@@ -5,24 +5,21 @@ from clickhouse_sqlalchemy import Table, engines
 
 class ClickHouseInspector(reflection.Inspector):
     def reflect_table(self, table, *args, **kwargs):
-        # This check is necessary to support direct instantiation of
-        # `clickhouse_sqlalchemy.Table` and then reflection of it.
-        if not isinstance(table, Table):
+        # MetaData.reflect() supplies an _extend_on set for bulk reflection.
+        # Keep producing ClickHouse tables there, but do not replace a plain
+        # Table explicitly passed to the inspector (including via autoload).
+        extend_on = kwargs.get('_extend_on')
+        if extend_on is not None and not isinstance(table, Table):
             table.metadata.remove(table)
-            ch_table = Table._make_from_standard(
-                table, _extend_on=kwargs.get('_extend_on')
-            )
-        else:
-            ch_table = table
+            table = Table._make_from_standard(table, _extend_on=extend_on)
 
-        super(ClickHouseInspector, self).reflect_table(
-            ch_table, *args, **kwargs
-        )
+        super(ClickHouseInspector, self).reflect_table(table, *args, **kwargs)
 
-        with self._operation_context() as conn:
-            schema = conn.schema_for_object(ch_table)
+        if isinstance(table, Table):
+            with self._operation_context() as conn:
+                schema = conn.schema_for_object(table)
 
-            self._reflect_engine(ch_table.name, schema, ch_table)
+                self._reflect_engine(table.name, schema, table)
 
     def _reflect_engine(self, table_name, schema, table):
         should_reflect = (

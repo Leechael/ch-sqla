@@ -1,15 +1,18 @@
-from functools import partial
+from functools import partial, wraps
 
 from sqlalchemy import exc
 from sqlalchemy.sql.base import _generative
+from sqlalchemy.sql.selectable import Select as StandardSelect
 from sqlalchemy.orm.query import Query as BaseQuery
 
 from ..ext.clauses import (
     ArrayJoin,
     LeftArrayJoin,
     LimitByClause,
+    _Prewhere,
     sample_clause,
 )
+from ..sql.selectable import Select
 
 
 def _compile_state_factory(orig_compile_state_factory, query, statement,
@@ -19,9 +22,6 @@ def _compile_state_factory(orig_compile_state_factory, query, statement,
     new_stmt._with_cube = query._with_cube
     new_stmt._with_rollup = query._with_rollup
     new_stmt._with_totals = query._with_totals
-    new_stmt._final_clause = query._final
-    new_stmt._sample_clause = sample_clause(query._sample)
-    new_stmt._limit_by_clause = query._limit_by
     new_stmt._array_join = query._array_join
     return rv
 
@@ -37,11 +37,41 @@ class Query(BaseQuery):
 
     def _statement_20(self, *args, **kwargs):
         statement = super(Query, self)._statement_20(*args, **kwargs)
+        if isinstance(statement, StandardSelect) and (
+            self._final is not None
+            or self._sample is not None
+            or self._limit_by is not None
+            or self._array_join is not None
+            or self._with_cube
+            or self._with_rollup
+            or self._with_totals
+        ):
+            # Use the uncacheable CH SELECT only for these modifiers. The
+            # standard cache key would be identical to the unmodified query.
+            modified = Select()
+            modified.__dict__.update(
+                statement.__dict__,
+                _final_clause=self._final,
+                _sample_clause=sample_clause(self._sample),
+                _limit_by_clause=self._limit_by,
+            )
+            statement = modified
+
         statement._compile_state_factory = partial(
             _compile_state_factory, statement._compile_state_factory, self
         )
 
         return statement
+
+    def _from_selectable(self, fromclause, set_entity_from=True):
+        query = super()._from_selectable(fromclause, set_entity_from)
+        # The wrapped query already carries these clauses in its own SELECT.
+        for attr in (
+            "_with_cube", "_with_rollup", "_with_totals", "_final",
+            "_sample", "_limit_by", "_array_join",
+        ):
+            query.__dict__.pop(attr, None)
+        return query
 
     @_generative
     def with_cube(self):
@@ -110,6 +140,37 @@ class Query(BaseQuery):
     def sample(self, sample):
         self._sample = sample
         return self
+
+    def prewhere(self, *criteria):
+        """Return a new query with PREWHERE filters joined by AND."""
+        return self.filter(*(_Prewhere(criterion) for criterion in criteria))
+
+    @property
+    def whereclause(self):
+        """Return the WHERE and PREWHERE predicates as a reusable filter.
+
+        Use this accessor rather than ``statement.whereclause`` to remove
+        the PREWHERE placement marker.
+        """
+        return _Prewhere._whereclause(self._where_criteria)
+
+    @wraps(BaseQuery.update)
+    def update(self, *args, **kwargs):
+        self._assert_no_prewhere_for_mutation()
+        return super().update(*args, **kwargs)
+
+    @wraps(BaseQuery.delete)
+    def delete(self, *args, **kwargs):
+        self._assert_no_prewhere_for_mutation()
+        return super().delete(*args, **kwargs)
+
+    def _assert_no_prewhere_for_mutation(self):
+        if any(isinstance(criterion, _Prewhere)
+               for criterion in self._where_criteria):
+            raise exc.CompileError(
+                'PREWHERE is only supported on SELECT; '
+                'use filter() for UPDATE or DELETE'
+            )
 
     @_generative
     def limit_by(self, by_clauses, limit, offset=None):

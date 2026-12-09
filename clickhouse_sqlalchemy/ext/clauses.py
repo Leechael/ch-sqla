@@ -1,12 +1,14 @@
 from sqlalchemy import exc
-from sqlalchemy.sql import type_api, roles
+from sqlalchemy.sql import coercions, roles, sqltypes, type_api
 from sqlalchemy.sql.elements import (
     BindParameter,
+    BooleanClauseList,
     ColumnElement,
-    ClauseList
+    ClauseList,
+    _label_reference,
 )
 from sqlalchemy.sql.util import _offset_or_limit_clause
-from sqlalchemy.sql.visitors import Visitable
+from sqlalchemy.sql.visitors import InternalTraversal, Visitable
 
 
 class SampleParam(BindParameter):
@@ -41,6 +43,53 @@ class LimitByClause:
 
     def __bool__(self):
         return bool(self.by_clauses.clauses)
+
+
+class _Prewhere(ColumnElement):
+    """Mark a filter while retaining SQLAlchemy's expression traversal."""
+
+    __visit_name__ = 'prewhere'
+    type = sqltypes.BOOLEANTYPE
+    _traverse_internals = [
+        ('element', InternalTraversal.dp_clauseelement),
+    ]
+
+    def __init__(self, criterion):
+        self.element = coercions.expect(roles.WhereHavingRole, criterion)
+        self._propagate_attrs = self.element._propagate_attrs
+
+    @property
+    def _from_objects(self):
+        return self.element._from_objects
+
+    @staticmethod
+    def _whereclause(criteria):
+        # Expose the predicates without their SELECT-only placement marker.
+        return BooleanClauseList._construct_for_whereclause(tuple(
+            criterion.element if isinstance(criterion, _Prewhere)
+            else criterion for criterion in criteria
+        ))
+
+
+class WithFill(_label_reference):
+    """Apply WITH FILL to an ORDER BY key, including its sort modifiers."""
+
+    # Joined eager loading unwraps label references when projecting sort keys
+    # and when reapplying their ordering outside the limited subquery.
+    __visit_name__ = 'with_fill'
+    _traverse_internals = _label_reference._traverse_internals + [
+        ('from_', InternalTraversal.dp_clauseelement),
+        ('to', InternalTraversal.dp_clauseelement),
+        ('step', InternalTraversal.dp_clauseelement),
+    ]
+
+    def __init__(self, element, *, from_=None, to=None, step=None):
+        super().__init__(coercions.expect(roles.OrderByRole, element))
+        self.from_, self.to, self.step = (
+            coercions.expect(roles.ExpressionElementRole, value)
+            if value is not None else None
+            for value in (from_, to, step)
+        )
 
 
 class Lambda(ColumnElement):

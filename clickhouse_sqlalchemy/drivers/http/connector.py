@@ -1,3 +1,4 @@
+import re
 from uuid import uuid4
 
 from .escaper import Escaper
@@ -11,11 +12,42 @@ threadsafety = 2
 paramstyle = 'pyformat'
 
 
+_insert_prefix_token_re = re.compile(
+    r'\s+|(?:--|#)[^\r\n]*|/\*|INSERT\b', re.IGNORECASE,
+)
+_block_comment_delimiter_re = re.compile(r'/\*|\*/')
+
+
+def _starts_with_insert(operation):
+    offset = 0
+    while (token := _insert_prefix_token_re.match(operation, offset)):
+        value = token.group()
+        offset = token.end()
+        if value.upper() == 'INSERT':
+            return True
+        if value == '/*':
+            depth = 1
+            for delimiter in _block_comment_delimiter_re.finditer(
+                operation, offset,
+            ):
+                depth += 1 if delimiter.group() == '/*' else -1
+                if depth == 0:
+                    offset = delimiter.end()
+                    break
+            else:
+                return False
+    return False
+
+
 class Error(Exception):
     """
     Exception that is the base class of all other error exceptions.
     You can use this to catch all errors with one single except statement.
     """
+    pass
+
+
+class NotSupportedError(Error):
     pass
 
 
@@ -74,7 +106,7 @@ class Cursor(object):
     _types = None
     # Result data iterable:
     _response = None
-    # Result data prefetch cache:
+    # Prefetched rows are stored in reverse order so fetchone can pop the tail.
     _rows = None
 
     def __init__(self, connection):
@@ -134,6 +166,17 @@ class Cursor(object):
         self._end_query()
 
     def executemany(self, operation, seq_of_parameters, context=None):
+        # Compiled INSERTs can have a WITH prefix.
+        if (
+            not getattr(context, 'isinsert', False)
+            and not _starts_with_insert(operation)
+        ):
+            # Separate mutation requests can leave a partially applied batch.
+            raise NotSupportedError(
+                'HTTP executemany() supports only INSERT ... VALUES. '
+                'Execute UPDATE and DELETE statements individually.'
+            )
+
         index = operation.index('VALUES') + 7
         values_tpl = operation[index:]
         params = ', '.join(
@@ -153,7 +196,7 @@ class Cursor(object):
         if self._rows is not None:
             if not self._rows:
                 return None
-            return self._rows.pop(0)
+            return self._rows.pop()
 
         return next(self._response, None)
 
@@ -162,8 +205,14 @@ class Cursor(object):
 
         # `self._prefetch` case:
         if self._rows is not None:
-            rv = self._rows[:size]
-            self._rows = self._rows[size:]
+            if size is None:
+                # The previous list slices returned all rows without draining.
+                return self._rows[::-1]
+            stop = slice(size).indices(len(self._rows))[1]
+            start = len(self._rows) - stop
+            rv = self._rows[start:]
+            del self._rows[start:]
+            rv.reverse()
             return rv
 
         rows = []
@@ -181,6 +230,7 @@ class Cursor(object):
         if self._rows is not None:
             rv = self._rows
             self._rows = []
+            rv.reverse()
             return rv
 
         rows = []
@@ -235,6 +285,7 @@ class Cursor(object):
 
         if self._prefetch:
             self._rows = list(response)
+            self._rows.reverse()
 
     def _reset_state(self):
         """

@@ -121,3 +121,23 @@ See ClickHouse's Materialized View documentation.
 For ``op.add_column`` you can add:
 
 * ``AFTER name_after``: ``op.add_column(..., sa.Column(..., clickhouse_after=sa.text('my_column')))``.
+* ``ON CLUSTER``: set ``clickhouse_cluster`` on the column in the migration.
+  Omitting it leaves out the clause, even if the table declares a cluster.
+
+For example:
+
+.. code-block:: python
+
+    op.add_column(
+        'events',
+        sa.Column(
+            'payload', clickhouse_sqlalchemy.types.String(),
+            clickhouse_cluster='cluster1', clickhouse_after=sa.text('id')
+        )
+    )
+
+The resulting SQL is:
+
+.. code-block:: sql
+
+    ALTER TABLE events ON CLUSTER cluster1 ADD COLUMN payload String AFTER id

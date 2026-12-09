@@ -11,13 +11,15 @@ Python Version
 Dependencies
 ------------
 
-These distributions will be installed automatically when installing
-``ch-sqla``:
+These dependencies are installed automatically:
 
-* `clickhouse-driver`_ ClickHouse Python Driver with native (TCP) interface support.
-* `requests`_ a simple and elegant HTTP library.
-* `ch-asyncio`_ An asyncio ClickHouse Python Driver with native (TCP) interface support (import name ``asynch``).
+* `SQLAlchemy`_ 2.0 (versions ``>=2.0.0,<2.1.0``).
+* `clickhouse-driver`_ for native (TCP) connections.
+* `requests`_ for HTTP connections.
+* `ch-asyncio`_ for asyncio native (TCP) connections in PyPI releases
+  (import name ``asynch``).
 
+.. _SQLAlchemy: https://pypi.org/project/SQLAlchemy/
 .. _clickhouse-driver: https://pypi.org/project/clickhouse-driver/
 .. _requests: https://pypi.org/project/requests/
 .. _ch-asyncio: https://pypi.org/project/ch-asyncio/
@@ -44,7 +46,9 @@ same environment, as both provide the ``clickhouse_sqlalchemy`` Python package.
 Installation from GitHub
 ------------------------
 
-To install the latest unreleased ``main`` branch directly from GitHub:
+To install the latest unreleased ``main`` branch directly from GitHub, make
+sure Git is available on your PATH so pip can fetch the package and its
+pinned ``asynch`` dependency:
 
 .. code-block:: bash
 

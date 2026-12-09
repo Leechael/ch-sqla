@@ -82,6 +82,41 @@ to ``create_engine()``, like so:
             connect_args={'http_session': Session()}
         )
 
+.. _http-query-settings:
+
+HTTP query settings
+^^^^^^^^^^^^^^^^^^^
+
+Pass ClickHouse query settings as a ``ch_settings`` mapping in
+``create_engine(..., connect_args=...)``. The HTTP driver sends these defaults
+with each request made by a connection from that engine. Do not put settings
+such as ``max_threads`` directly in the connection URL. The URL's ``timeout``
+option, for example, controls the HTTP client, not ClickHouse query execution.
+
+Use ``statement.execution_options(settings=...)`` to override a setting for
+one statement without changing the connection defaults:
+
+.. code-block:: python
+
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine(
+        "clickhouse+http://user:password@localhost/default?timeout=30",
+        connect_args={"ch_settings": {"max_threads": 2}},
+    )
+    stmt = text("SELECT getSetting('max_threads')")
+
+    with engine.connect() as conn:
+        default_threads = conn.scalar(stmt)  # 2
+        override_threads = conn.scalar(
+            stmt.execution_options(settings={"max_threads": 4})
+        )  # 4
+        next_threads = conn.scalar(stmt)  # 2
+
+The HTTP driver appends a SQL ``SETTINGS`` clause, so use this option only with
+statements that accept it. HTTP batch inserts (``executemany``) do not apply
+statement-level settings; use ``ch_settings`` for those requests.
+
 
 Native
 ~~~~~~

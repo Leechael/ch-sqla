@@ -1,9 +1,218 @@
-from sqlalchemy import Column, and_, func
+from datetime import date
+
+from sqlalchemy import (
+    Column, and_, bindparam, column, func, literal_column, table,
+)
 from sqlalchemy.exc import CompileError
 from sqlalchemy.sql import expression
 
-from clickhouse_sqlalchemy import types, select, Table, engines
-from tests.testcase import BaseTestCase
+from clickhouse_sqlalchemy import types, select, Table, engines, with_fill
+from tests.session import system_native_session
+from tests.testcase import BaseTestCase, CompilationTestCase
+
+
+class SamplePlacementTestCase(CompilationTestCase):
+    def test_sample_precedes_join(self):
+        source = table('t1', column('x'))
+        right = table('t2', column('x')).alias('r')
+        for left, name, from_sql in (
+            (source, 't1', 't1'),
+            (source.alias('l'), 'l', 't1 AS l'),
+        ):
+            for make_statement in (select, self.session.query):
+                with self.subTest(left=name, statement=make_statement):
+                    statement = make_statement(left.c.x).join(
+                        right, left.c.x == right.c.x
+                    ).sample(0.25)
+                    self.assertEqual(
+                        self.compile(statement).split(' FROM ', 1)[1],
+                        f'{from_sql} SAMPLE %(param_1)s '
+                        f'INNER JOIN t2 AS r ON {name}.x = r.x'
+                    )
+                    self.assertEqual(self._compile(statement).params,
+                                     {'param_1': 0.25})
+
+    def test_sample_stays_on_leftmost_source_in_chained_joins(self):
+        left = table('t1', column('x')).alias('l')
+        middle = table('t2', column('x'))
+        inner = table('t3', column('x'))
+        right = select(inner.c.x).sample(0.125).subquery('r')
+        joined = left.join(middle, left.c.x == middle.c.x).join(
+            right, left.c.x == right.c.x
+        )
+        statement = select(left.c.x).select_from(joined).sample(0.25)
+        self.assertEqual(
+            self.compile(statement, literal_binds=True),
+            'SELECT l.x FROM t1 AS l SAMPLE 0.25 '
+            'INNER JOIN t2 ON l.x = t2.x '
+            'INNER JOIN (SELECT t3.x AS x FROM t3 SAMPLE 0.125) AS r '
+            'ON l.x = r.x'
+        )
+
+    def test_sample_and_final_on_grouped_table(self):
+        source = table('t1', column('x'))
+        grouped = expression.FromGrouping(source)
+        statement = select(literal_column('t1.x')).select_from(grouped)
+        self.assertEqual(
+            self.compile(statement.final().sample(0.25), literal_binds=True),
+            'SELECT t1.x FROM (t1 FINAL SAMPLE 0.25)'
+        )
+
+    def test_sample_and_final_on_parenthesized_join(self):
+        left = table('t1', column('x')).alias('l')
+        right = table('t2', column('x'))
+        joined = left.join(right, left.c.x == right.c.x).self_group()
+        statement = select(left.c.x).select_from(joined).final().sample(0.25)
+        self.assertEqual(
+            self.compile(statement, literal_binds=True),
+            'SELECT l.x FROM (t1 AS l FINAL SAMPLE 0.25 '
+            'INNER JOIN t2 ON l.x = t2.x)'
+        )
+
+    def test_sample_scope_on_grouped_subquery(self):
+        inner = table('t1', column('x'))
+        subquery = select(inner.c.x).sample(0.125).subquery('s')
+        grouped = expression.FromGrouping(subquery)
+        statement = select(literal_column('s.x')).select_from(grouped)
+        self.assertEqual(
+            self.compile(statement.sample(0.25), literal_binds=True),
+            'SELECT s.x FROM ((SELECT t1.x AS x FROM t1 SAMPLE 0.125) '
+            'AS s SAMPLE 0.25)'
+        )
+
+    def test_sample_offset_follows_final_and_precedes_array_join(self):
+        left = table('t1', column('x')).alias('l')
+        right = table('t2', column('x')).alias('r')
+        statement = select(left.c.x).final().sample(
+            literal_column('0.25 OFFSET 0.125')
+        ).array_join(func.range(left.c.x))
+        for query, join_sql in (
+            (statement, ''),
+            (statement.join(right, left.c.x == right.c.x),
+             ' INNER JOIN t2 AS r ON l.x = r.x'),
+        ):
+            with self.subTest(joined=bool(join_sql)):
+                self.assertEqual(
+                    self.compile(query),
+                    'SELECT l.x FROM t1 AS l FINAL SAMPLE 0.25 OFFSET 0.125'
+                    f'{join_sql} ARRAY JOIN range(l.x)'
+                )
+
+
+class PrewhereCompilationTestCase(CompilationTestCase):
+    def test_prewhere_accumulates_before_where_after_final(self):
+        source = table('t1', column('x'))
+        base = select(source.c.x).where(
+            source.c.x != bindparam('excluded', value=3)
+        )
+        statement = base.final().prewhere(
+            (source.c.x == 0) | (source.c.x >= bindparam('lower', value=1)),
+            source.c.x < bindparam('upper', value=5),
+        ).prewhere(source.c.x != 2)
+        self.assertEqual(
+            self.compile(statement, literal_binds=True),
+            'SELECT t1.x FROM t1 FINAL '
+            'PREWHERE (t1.x = 0 OR t1.x >= 1) AND t1.x < 5 AND t1.x != 2 '
+            'WHERE t1.x != 3',
+        )
+        self.assertEqual(
+            self.compile(base.prewhere()),
+            'SELECT t1.x FROM t1 WHERE t1.x != %(excluded)s',
+        )
+
+    def test_prewhere_whereclause_is_reusable_as_a_regular_filter(self):
+        source = table('t1', column('x'))
+        base = select(literal_column('1'))
+        prefiltered = base.prewhere((source.c.x == 1) | (source.c.x == 2))
+        for statement, predicate in (
+            (prefiltered, 't1.x = 1 OR t1.x = 2'),
+            (prefiltered.where(source.c.x < 5),
+             '(t1.x = 1 OR t1.x = 2) AND t1.x < 5'),
+        ):
+            with self.subTest(predicate=predicate):
+                clause = statement.whereclause
+                compiled = clause.compile(
+                    compile_kwargs={'literal_binds': True}
+                )
+                self.assertEqual(str(compiled), predicate)
+                self.assertEqual(
+                    self.compile(base.where(clause), literal_binds=True),
+                    'SELECT 1 FROM t1 WHERE ' + predicate,
+                )
+
+    def test_prewhere_infers_from_and_accepts_expanding_bind(self):
+        source = table('t1', column('x'))
+        statement = select(literal_column('1')).prewhere(
+            source.c.x.in_(bindparam('ids', expanding=True))
+        )
+        compiled = self._compile(statement)
+        expanded = compiled.construct_expanded_state({'ids': [1, 2]})
+        self.assertEqual(
+            self.strip_spaces.sub('', expanded.statement),
+            'SELECT 1 FROM t1 PREWHERE t1.x IN (%(ids_1)s, %(ids_2)s)',
+        )
+        self.assertEqual(expanded.parameters, {'ids_1': 1, 'ids_2': 2})
+
+
+class WithFillCompilationTestCase(CompilationTestCase):
+    def test_with_fill_orders_multiple_keys_and_aliases(self):
+        source = table('t1', column('g'), column('x'), column('tie'))
+        bucket = source.c.g.label('group name')
+        point = source.c.x.label('point')
+        statement = select(bucket, point, source.c.tie).order_by(
+            with_fill('group name'),
+            with_fill(point.desc(), from_=8, to=0, step=-2),
+            source.c.tie.asc(),
+        )
+        self.assertEqual(
+            self.compile(statement, literal_binds=True),
+            'SELECT t1.g AS "group name", t1.x AS point, t1.tie FROM t1 '
+            'ORDER BY "group name" WITH FILL, '
+            'point DESC WITH FILL FROM 8 TO 0 STEP -2, t1.tie ASC',
+        )
+
+    def test_with_fill_bound_values(self):
+        source = table('t1', column('x'))
+        key = with_fill(source.c.x, from_=0, to=bindparam('stop', 8), step=2)
+        statement = select(source.c.x).order_by(key).params(stop=10)
+        query = self.session.query(source.c.x).order_by(key)
+        for executable, stop in ((statement, 10), (query, 8)):
+            with self.subTest(executable=type(executable)):
+                compiled = self._compile(executable)
+                self.assertEqual(
+                    str(compiled).split('ORDER BY ', 1)[1],
+                    't1.x WITH FILL '
+                    'FROM %(param_1)s TO %(stop)s STEP %(param_2)s',
+                )
+                self.assertEqual(compiled.params, {
+                    'param_1': 0, 'stop': stop, 'param_2': 2,
+                })
+
+
+def test_with_fill_numeric_on_server():
+    numbers = func.numbers(3).table_valued('number')
+    point = (numbers.c.number * 2).label('point')
+    statement = expression.select(point).order_by(
+        with_fill('point', from_=0, to=bindparam('stop'), step=1),
+    )
+    with system_native_session.bind.connect() as connection:
+        for stop in (6, 7):
+            rows = connection.scalars(statement, {'stop': stop}).all()
+            assert rows == list(range(stop))
+
+
+def test_with_fill_dates_on_server():
+    numbers = func.numbers(3).table_valued('number')
+    start = func.toDate(date(2024, 1, 1))
+    stop = func.toDate(date(2024, 1, 7))
+    day = func.addDays(start, numbers.c.number * 2).label('day')
+    statement = select(day).order_by(
+        with_fill(day, from_=start, to=stop, step=func.toIntervalDay(1)),
+    )
+    with system_native_session.bind.connect() as connection:
+        assert connection.scalars(statement).all() == [
+            date(2024, 1, day_number) for day_number in range(1, 7)
+        ]
 
 
 class SelectTestCase(BaseTestCase):

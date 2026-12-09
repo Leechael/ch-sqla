@@ -15,7 +15,31 @@ VERSION = (0, 0, 1, None)
 
 class ClickHouseAsynchExecutionContext(ClickHouseExecutionContext):
     def create_server_side_cursor(self):
-        return self.create_default_cursor()
+        options = self.execution_options
+        # SQLAlchemy's buffered cursor also requires a numeric buffer size.
+        max_row_buffer = options.get('max_row_buffer')
+        if max_row_buffer is None:
+            max_row_buffer = 1000
+
+        # asynch writes the max_block_size option into settings in place,
+        # using zero when the option is missing.
+        settings = dict(options.get('settings') or {})
+        if 'max_block_size' in options:
+            max_block_size = options['max_block_size']
+        elif 'max_block_size' in settings:
+            max_block_size = settings['max_block_size']
+        else:
+            connection = self._dbapi_connection.driver_connection
+            max_block_size = connection._connection.settings.get(
+                'max_block_size', max_row_buffer
+            )
+        self.execution_options = options.union({
+            'max_block_size': max_block_size,
+            'max_row_buffer': max_row_buffer,
+            'settings': settings,
+            'stream_results': True,
+        })
+        return self._dbapi_connection.cursor(server_side=True)
 
 
 class ClickHouseAsynchSQLCompiler(ClickHouseNativeSQLCompiler):
@@ -41,6 +65,8 @@ class ClickHouseDialect_asynch(ClickHouseDialect_native):
         return AsyncAdaptedQueuePool
 
     def is_disconnect(self, e, connection, cursor):
+        if getattr(cursor, '_stream_failure', None) is not None:
+            return True
         seen = set()
         while e is not None and id(e) not in seen:
             seen.add(id(e))
@@ -67,6 +93,10 @@ class ClickHouseDialect_asynch(ClickHouseDialect_native):
         )
         cursor.execute(statement, parameters, context)
         self._remember_flatten_nested_setting(statement, cursor)
+
+    def do_rollback(self, dbapi_connection):
+        # Rollback is also called when a connection goes back to the pool.
+        dbapi_connection.close_active_stream()
 
     def do_executemany(self, cursor, statement, parameters, context=None):
         # Expand dict-style Nested payloads before the asynch driver sees

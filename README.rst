@@ -1,5 +1,5 @@
 ch-sqla
-=======
+========
 
 .. image:: https://img.shields.io/pypi/v/ch-sqla.svg
    :target: https://pypi.org/project/ch-sqla/
@@ -49,13 +49,16 @@ Install from PyPI:
 
     pip install ch-sqla
 
-With optional `Pendulum <https://pendulum.eustace.io/>`_ datetime result types:
+The package requires SQLAlchemy ``>=2.0.0,<2.1.0``. For optional
+`Pendulum <https://pendulum.eustace.io/>`_ datetime result types:
 
 .. code-block:: bash
 
     pip install "ch-sqla[pendulum]"
 
-To install the latest unreleased ``main`` branch from GitHub:
+To install the latest unreleased ``main`` branch from GitHub, make sure Git
+is on your PATH so pip can fetch the package and its pinned ``asynch``
+dependency:
 
 .. code-block:: bash
 
@@ -96,6 +99,10 @@ Quick Start
 Sync (SQLAlchemy 2.0)
 ~~~~~~~~~~~~~~~~~~~~~
 
+Use a ClickHouse development database that does not already contain a
+``rate`` table. Set ``wait_for_async_insert=1`` so the count sees the
+inserted rows even if the server has asynchronous inserts enabled.
+
 .. code-block:: python
 
     from datetime import date, timedelta
@@ -116,15 +123,12 @@ Sync (SQLAlchemy 2.0)
         day: Mapped[date] = mapped_column(types.Date, primary_key=True)
         value: Mapped[int] = mapped_column(types.Int32)
 
-        __table_args__ = (
-            engines.Memory(),
-        )
+        __table_args__ = (engines.Memory(),)
 
 
-    engine = create_engine('clickhouse+native://localhost/default')
-
-    with engine.begin() as conn:
-        Base.metadata.create_all(conn)
+    uri = 'clickhouse+native://localhost/default?wait_for_async_insert=1'
+    engine = create_engine(uri)
+    Rate.__table__.create(engine)
 
     today = date.today()
     rows = [
@@ -134,33 +138,54 @@ Sync (SQLAlchemy 2.0)
 
     with Session(engine) as session:
         session.execute(insert(Rate), rows)
+        session.commit()
 
         count = session.scalar(
-            select(func.count(Rate.day)).where(Rate.day > today - timedelta(days=20))
+            select(func.count(Rate.day))
+            .where(Rate.day > today - timedelta(days=20))
         )
+
+    print(count)  # 20
+
+ClickHouse inserts are not rolled back by the SQLAlchemy session.
 
 Async (``clickhouse+asynch``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+After running the synchronous example, query the same table with the async
+native driver:
+
 .. code-block:: python
 
-    from sqlalchemy import select
+    import asyncio
+
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    async_engine = create_async_engine('clickhouse+asynch://localhost/default')
-    async_session = async_sessionmaker(async_engine, expire_on_commit=False)
 
-    async with async_session() as session:
-        result = await session.execute(select(Rate).limit(10))
-        rates = result.scalars().all()
+    async def read_rates():
+        async_engine = create_async_engine('clickhouse+asynch://localhost/default')
+        async_session = async_sessionmaker(async_engine, expire_on_commit=False)
 
-    await async_engine.dispose()
+        stmt = select(Rate).order_by(Rate.day).limit(10)
+        async with async_session() as session:
+            result = await session.execute(stmt)
+            rows = result.scalars().all()
+
+        await async_engine.dispose()
+        return rows
+
+
+    rates = asyncio.run(read_rates())
+
+When you're done with both examples, call ``Rate.__table__.drop(engine)``
+to remove the example table.
 
 Documentation
 -------------
 
-- `Installation <docs/installation.rst>`_
-- `Quickstart <docs/quickstart.rst>`_
+- `Installation guide <docs/installation.rst>`_
+- `Quickstart <docs/quickstart.rst>`_ (including ``get_declarative_base()`` and
+  ``make_session()``)
 - `Connection & Drivers <docs/connection.rst>`_
 - `Features <docs/features.rst>`_
 - `Types <docs/types.rst>`_
