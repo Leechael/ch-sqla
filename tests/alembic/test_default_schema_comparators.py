@@ -1,12 +1,18 @@
+import pytest
+from alembic import context as alembic_context
 from alembic.autogenerate.api import AutogenContext, render_python_code
 from alembic.autogenerate import comparators
+from alembic.config import Config
+from alembic.ddl.impl import DefaultImpl
 from alembic.operations import ops
 from alembic.operations.ops import CreateTableOp
+from alembic.runtime.environment import EnvironmentContext
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import Column, MetaData
+from sqlalchemy.sql.ddl import CreateTable
 
-import clickhouse_sqlalchemy.alembic.dialect
 from clickhouse_sqlalchemy import Table, engines, types
+from clickhouse_sqlalchemy.alembic import dialect
 from clickhouse_sqlalchemy.alembic.comparators import compare_mat_view
 
 
@@ -27,10 +33,7 @@ def _registry_functions(dispatcher, target, qualifier):
 def test_clickhouse_alembic_impl_imports_with_current_alembic():
     context = MigrationContext.configure(dialect_name='clickhouse')
 
-    assert (
-        context.impl.__class__
-        is clickhouse_sqlalchemy.alembic.dialect.ClickHouseDialectImpl
-    )
+    assert context.impl.__class__ is dialect.ClickHouseDialectImpl
 
 
 def test_clickhouse_schema_comparator_keeps_default_table_comparator():
@@ -48,13 +51,74 @@ def test_clickhouse_schema_comparator_keeps_default_table_comparator():
     assert compare_mat_view in clickhouse_schema
 
 
-def test_version_table_uses_clickhouse_engine():
-    context = MigrationContext.configure(dialect_name='clickhouse')
+def _version_table_ddl(context, version_table_pk):
     version = context._version
+    ddl = str(CreateTable(version).compile(dialect=context.dialect))
 
-    assert 'version_num' in version.c
-    assert 'dt' in version.c
-    assert isinstance(version.engine, engines.ReplacingMergeTree)
+    assert 'CREATE TABLE migration_db.schema_version' in ddl
+    assert 'version_num String' in ddl
+    assert 'dt DateTime DEFAULT now()' in ddl
+    assert 'row_id UUID DEFAULT generateUUIDv4()' in ddl
+    assert 'ORDER BY row_id\n' in ddl
+    assert list(version.primary_key.columns.keys()) == (
+        ['version_num'] if version_table_pk else []
+    )
+    return ddl
+
+
+@pytest.mark.parametrize('version_table_pk', [True, False])
+def test_version_table_uses_clickhouse_engine(version_table_pk):
+    context = MigrationContext.configure(
+        dialect_name='clickhouse',
+        opts={
+            'version_table': 'schema_version',
+            'version_table_schema': 'migration_db',
+            'version_table_pk': version_table_pk,
+        },
+    )
+
+    ddl = _version_table_ddl(context, version_table_pk)
+    assert 'ENGINE = ReplacingMergeTree(dt)' in ddl
+    assert 'ON CLUSTER' not in ddl
+
+
+@pytest.mark.parametrize('version_table_pk', [True, False])
+@pytest.mark.parametrize('legacy', [False, True], ids=['current', 'legacy'])
+@pytest.mark.parametrize('clustered', [False, True], ids=['local', 'cluster'])
+def test_patch_alembic_version_table(
+        monkeypatch, version_table_pk, legacy, clustered
+):
+    if legacy:
+        monkeypatch.setattr(
+            dialect.ClickHouseDialectImpl, 'version_table_impl',
+            DefaultImpl.version_table_impl,
+        )
+    options = {}
+    if clustered:
+        options = {
+            'cluster': 'migration_cluster',
+            'table_path': '/clickhouse/migrations',
+            'replica_name': '{replica}',
+        }
+    with EnvironmentContext(Config(), None) as environment:
+        environment.configure(
+            dialect_name='clickhouse',
+            version_table='schema_version',
+            version_table_schema='migration_db',
+            version_table_pk=version_table_pk,
+        )
+        dialect.patch_alembic_version(alembic_context, **options)
+        ddl = _version_table_ddl(environment.get_context(), version_table_pk)
+
+    if clustered:
+        assert ' ON CLUSTER migration_cluster' in ddl
+        assert (
+            "ENGINE = ReplicatedReplacingMergeTree("
+            "'/clickhouse/migrations', '{replica}', dt)" in ddl
+        )
+    else:
+        assert 'ON CLUSTER' not in ddl
+        assert 'ENGINE = ReplacingMergeTree(dt)' in ddl
 
 
 def test_create_table_autogenerate_renders_clickhouse_engine():

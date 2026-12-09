@@ -21,6 +21,16 @@ from .toimpl import (
 )
 
 
+def _version_table_columns(version_table_pk):
+    # Alembic updates version_num in place. A separate row ID also keeps
+    # distinct heads with the same timestamp from being merged together.
+    return (
+        Column('dt', types.DateTime, server_default=func.now()),
+        Column('version_num', types.String, primary_key=version_table_pk),
+        Column('row_id', types.UUID, server_default=func.generateUUIDv4()),
+    )
+
+
 class ClickHouseDialectImpl(impl.DefaultImpl):
     __dialect__ = 'clickhouse'
     transactional_ddl = False
@@ -31,18 +41,14 @@ class ClickHouseDialectImpl(impl.DefaultImpl):
             self, *, version_table, version_table_schema, version_table_pk,
             **kwargs
     ):
-        dt = Column('dt', types.DateTime, server_default=func.now())
         version = Table(
             version_table,
             MetaData(),
-            dt,
-            Column(
-                'version_num', types.String, primary_key=version_table_pk
-            ),
+            *_version_table_columns(version_table_pk),
             schema=version_table_schema
         )
         version.engine = engines.ReplacingMergeTree(
-            version=dt, order_by=func.tuple()
+            version=version.c.dt, order_by=version.c.row_id
         )
         return version
 
@@ -208,21 +214,19 @@ def patch_alembic_version(context, **kwargs):
     migration_context = context._proxy._migration_context
     version = migration_context._version
 
-    dt = Column('dt', types.DateTime, server_default=func.now())
-    version_num = Column('version_num', types.String, primary_key=True)
-    version.append_column(dt)
-    version.append_column(version_num, replace_existing=True)
+    for column in _version_table_columns(version.c.version_num.primary_key):
+        version.append_column(column, replace_existing=True)
 
     if 'cluster' in kwargs:
         cluster = kwargs['cluster']
         version.engine = engines.ReplicatedReplacingMergeTree(
             kwargs['table_path'], kwargs['replica_name'],
-            version=dt, order_by=func.tuple()
+            version=version.c.dt, order_by=version.c.row_id
         )
         version.kwargs['clickhouse_cluster'] = cluster
     else:
         version.engine = engines.ReplacingMergeTree(
-            version=dt, order_by=func.tuple()
+            version=version.c.dt, order_by=version.c.row_id
         )
 
 
