@@ -121,14 +121,22 @@ def test_describe_preserves_non_server_errors(failing_describe, error):
 @pytest.mark.parametrize('enum_type, multiplier', [
     (types.Enum8, 1), (types.Enum16, 256),
 ])
-@pytest.mark.parametrize('labels', [
-    ('first', 'second'),
-    ('', 'mro', '_', '__', '_ch_enum_0', '_ch_enum_1', "quote'",
-     'back\\slash'),
-    ('first', '__doc__'),
-    ('first', '_ignore_'),
-], ids=['ordinary', 'collisions', 'dunder', 'sunder'])
-def test_reflected_enum_labels(monkeypatch, enum_type, multiplier, labels):
+@pytest.mark.parametrize('labels, reserved', [
+    (('first', 'second'), ()),
+    (('', 'mro', '_', '__', '_ch_enum_0', '_ch_enum_1', "quote'",
+      'back\\slash'), ('', 'mro')),
+    (('first', '__doc__'), ('__doc__',)),
+    (('first', '_ignore_'), ('_ignore_',)),
+    (
+        ('_status_enum__private', '_ch_enum_0', '_status_enum___private',
+         '_ch_enum_1', '_status_enum__', '_status_enum__public__',
+         '_other_enum__private'),
+        ('_status_enum__private', '_status_enum___private', '_status_enum__'),
+    ),
+], ids=['ordinary', 'collisions', 'dunder', 'sunder', 'mangled'])
+def test_reflected_enum_labels(
+    monkeypatch, enum_type, multiplier, labels, reserved,
+):
     values = [(i - 1) * multiplier for i in range(len(labels))]
     escaped = {"quote'": r"quote\'", 'back\\slash': r'back\\slash'}
     options = ', '.join(
@@ -149,7 +157,7 @@ def test_reflected_enum_labels(monkeypatch, enum_type, multiplier, labels):
         reflected.enum_class(value) for value in values
     ]
     for label, value in zip(labels, values):
-        if label not in ('', 'mro', '_ignore_', '__doc__'):
+        if label not in reserved:
             assert reflected.enum_class[label].value == value
 
     for column_type in (
