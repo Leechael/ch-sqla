@@ -1,4 +1,3 @@
-import ast
 from contextlib import contextmanager
 
 from sqlalchemy import Column, func, inspect, literal, select, text
@@ -83,19 +82,6 @@ class NestedTypeTestCase(BaseTestCase):
             return value.strip().lower() in ('1', 'true')
         return bool(value)
 
-    def _normalize_array_result(self, rows):
-        if self.session.bind.dialect.driver != 'http':
-            return rows
-
-        return [
-            (
-                row[0],
-                ast.literal_eval(row[1]),
-                ast.literal_eval(row[2]),
-            )
-            for row in rows
-        ]
-
     def test_flatten_nested_one_level_batch_insert_mapping_round_trip(self):
         table = self._nested_table()
         rows = [
@@ -132,7 +118,7 @@ class NestedTypeTestCase(BaseTestCase):
                 table.drop(bind=connection)
 
         self.assertEqual(
-            self._normalize_array_result(result),
+            result,
             [
                 (1, ['alice', 'bob'], [34, 29]),
                 (2, ['carol'], [41]),
@@ -220,8 +206,7 @@ class NestedTypeTestCase(BaseTestCase):
             finally:
                 table.drop(bind=connection)
         self.assertEqual(
-            [(i, ast.literal_eval(names) if isinstance(names, str) else names,
-              group) for i, names, group in result],
+            result,
             [(i, ['Alice'], 'group') for i in (1, 2, 3)],
         )
 
