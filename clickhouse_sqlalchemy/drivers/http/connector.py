@@ -1,3 +1,4 @@
+import re
 from uuid import uuid4
 
 from .escaper import Escaper
@@ -11,11 +12,42 @@ threadsafety = 2
 paramstyle = 'pyformat'
 
 
+_insert_prefix_token_re = re.compile(
+    r'\s+|(?:--|#)[^\r\n]*|/\*|INSERT\b', re.IGNORECASE,
+)
+_block_comment_delimiter_re = re.compile(r'/\*|\*/')
+
+
+def _starts_with_insert(operation):
+    offset = 0
+    while (token := _insert_prefix_token_re.match(operation, offset)):
+        value = token.group()
+        offset = token.end()
+        if value.upper() == 'INSERT':
+            return True
+        if value == '/*':
+            depth = 1
+            for delimiter in _block_comment_delimiter_re.finditer(
+                operation, offset,
+            ):
+                depth += 1 if delimiter.group() == '/*' else -1
+                if depth == 0:
+                    offset = delimiter.end()
+                    break
+            else:
+                return False
+    return False
+
+
 class Error(Exception):
     """
     Exception that is the base class of all other error exceptions.
     You can use this to catch all errors with one single except statement.
     """
+    pass
+
+
+class NotSupportedError(Error):
     pass
 
 
@@ -134,6 +166,17 @@ class Cursor(object):
         self._end_query()
 
     def executemany(self, operation, seq_of_parameters, context=None):
+        # Compiled INSERTs can have a WITH prefix.
+        if (
+            not getattr(context, 'isinsert', False)
+            and not _starts_with_insert(operation)
+        ):
+            # Separate mutation requests can leave a partially applied batch.
+            raise NotSupportedError(
+                'HTTP executemany() supports only INSERT ... VALUES. '
+                'Execute UPDATE and DELETE statements individually.'
+            )
+
         index = operation.index('VALUES') + 7
         values_tpl = operation[index:]
         params = ', '.join(
