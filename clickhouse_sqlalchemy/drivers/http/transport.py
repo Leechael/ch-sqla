@@ -99,7 +99,12 @@ class RequestsTransport(object):
 
         self.db_url = db_url
         self.db_name = db_name
-        self.auth = (username, password)
+        self.auth = None
+        if username is not None or password is not None:
+            self.auth = (
+                '' if username is None else username,
+                '' if password is None else password,
+            )
         self.timeout = float(timeout) if timeout is not None else None
         self.verify = kwargs.pop('verify', True)
         self.cert = kwargs.pop('cert', None)
