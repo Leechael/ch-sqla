@@ -5,6 +5,8 @@ from types import SimpleNamespace
 import asynch
 import pytest
 from sqlalchemy import exc
+from sqlalchemy.engine.cursor import BufferedRowCursorFetchStrategy
+from sqlalchemy.util import immutabledict
 
 from clickhouse_sqlalchemy.drivers.asynch.base import ClickHouseDialect_asynch
 from clickhouse_sqlalchemy.drivers.asynch.connector import (
@@ -149,6 +151,53 @@ def test_dialect_recognizes_disconnect_error_chain():
     assert dialect.is_disconnect(
         ValueError('query failed'), None, None,
     ) is False
+
+
+@pytest.mark.parametrize(
+    'options, connection_settings, expected_block_size',
+    [
+        ({'settings': None}, {}, 1000),
+        ({'max_row_buffer': None}, {}, 1000),
+        ({'max_row_buffer': None}, {'max_block_size': 2}, 2),
+        (
+            {'max_row_buffer': None, 'settings': {'max_block_size': 3}},
+            {'max_block_size': 2},
+            3,
+        ),
+        (
+            {
+                'max_row_buffer': None,
+                'settings': {'max_block_size': 3},
+                'max_block_size': 4,
+            },
+            {'max_block_size': 2},
+            4,
+        ),
+        ({'max_row_buffer': 5}, {}, 5),
+    ],
+)
+def test_asynch_stream_execution_context_options(
+    options, connection_settings, expected_block_size,
+):
+    original_settings = dict(options.get('settings') or {})
+    cursor = SimpleNamespace(fetchmany=lambda size: [])
+    dialect = ClickHouseDialect_asynch()
+    context = dialect.execution_ctx_cls()
+    context.execution_options = immutabledict(options)
+    context._dbapi_connection = SimpleNamespace(
+        cursor=lambda server_side=False: cursor,
+        driver_connection=SimpleNamespace(
+            _connection=SimpleNamespace(settings=connection_settings),
+        ),
+    )
+
+    assert context.create_server_side_cursor() is cursor
+    assert context.execution_options['max_block_size'] == expected_block_size
+    settings = context.execution_options['settings']
+    assert settings == original_settings
+    assert settings is not options.get('settings')
+    assert (options.get('settings') or {}) == original_settings
+    BufferedRowCursorFetchStrategy(cursor, context.execution_options)
 
 
 def test_connect_uses_asynch_connection_constructor():
