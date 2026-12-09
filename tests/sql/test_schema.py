@@ -64,8 +64,6 @@ class SchemaTestCase(BaseTestCase):
             )
 
     def test_reflect_generic_table(self):
-        # checking, that generic table columns are reflected properly
-
         metadata = self.metadata()
 
         table = Table(
@@ -78,7 +76,6 @@ class SchemaTestCase(BaseTestCase):
         self.session.execute(text('DROP TABLE IF EXISTS test_reflect'))
         table.create(self.session.bind)
 
-        # Sub-test: ensure the `metadata.reflect` makes a CHTable
         metadata.clear()  # reflect from clean state
         self.assertFalse(metadata.tables)
 
@@ -87,7 +84,11 @@ class SchemaTestCase(BaseTestCase):
             metadata,
             autoload_with=self.session.bind
         )
+        self.assertIs(metadata.tables[table.key], table)
+        self.assertIs(Table(table.name, metadata), table)
         self.assertListEqual([c.name for c in table.columns], ['x'])
+        self.assertIs(table.c.x.table, table)
+        self.assertFalse(hasattr(table, 'engine'))
 
     def test_reflect_subquery(self):
         table_node_sql = (
