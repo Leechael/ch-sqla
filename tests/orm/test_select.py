@@ -1,9 +1,15 @@
-from unittest import mock
+from unittest import TestCase, mock
 
-from sqlalchemy import Column, exc, func, literal, select, tuple_
+from sqlalchemy import (
+    Column, ForeignKey, MetaData, exc, func, literal, select, tuple_,
+)
+from sqlalchemy.orm import aliased, joinedload, registry, relationship
 
-from clickhouse_sqlalchemy import types, Table, engines
+from clickhouse_sqlalchemy import make_session, types, Table, engines
+from clickhouse_sqlalchemy import select as clickhouse_select
+from clickhouse_sqlalchemy.drivers.native.base import dialect as native_dialect
 from clickhouse_sqlalchemy.ext.clauses import Lambda
+from tests.session import system_native_session
 from tests.testcase import NativeSessionTestCase, CompilationTestCase
 
 
@@ -245,6 +251,84 @@ class SelectTestCase(CompilationTestCase):
             'SELECT t1.x AS t1_x FROM t1 ORDER BY t1.x LIMIT 1, 2 BY t1.x'
         )
 
+    def test_select_modifiers_with_mapped_columns(self):
+        table = self._make_table()
+        mapper_registry = registry()
+        self.addCleanup(mapper_registry.dispose)
+
+        class Model:
+            pass
+
+        mapper_registry.map_imperatively(Model, table)
+        for selected, column in ((table, table.c.x), (Model, Model.x),
+                                 (Model.x, Model.x)):
+            stmt = clickhouse_select(selected)
+            with self.subTest(selected=selected, modifier='FINAL'):
+                self.assertEqual(
+                    self.compile(stmt.final()), 'SELECT t1.x FROM t1 FINAL'
+                )
+            with self.subTest(selected=selected, modifier='SAMPLE'):
+                sampled = stmt.sample(0.25)
+                self.assertEqual(
+                    self.compile(sampled),
+                    'SELECT t1.x FROM t1 SAMPLE %(param_1)s'
+                )
+                self.assertEqual(self._compile(sampled).params,
+                                 {'param_1': 0.25})
+            with self.subTest(selected=selected, modifier='LIMIT BY'):
+                limited = stmt.order_by(column).limit_by(
+                    [column], offset=1, limit=2
+                )
+                self.assertEqual(
+                    self.compile(limited),
+                    'SELECT t1.x FROM t1 ORDER BY t1.x '
+                    'LIMIT %(param_1)s, %(param_2)s BY t1.x'
+                )
+                self.assertEqual(self._compile(limited).params,
+                                 {'param_1': 1, 'param_2': 2})
+            self.assertEqual(self.compile(stmt), 'SELECT t1.x FROM t1')
+
+    def test_final_targets_inner_select_for_joined_eager_load(self):
+        table = self._make_table()
+        child_table = Table(
+            'child', table.metadata,
+            Column('id', types.Int32, primary_key=True),
+            Column('parent_id', types.Int32, ForeignKey(table.c.x)),
+            engines.Memory(),
+        )
+        mapper_registry = registry()
+        self.addCleanup(mapper_registry.dispose)
+
+        class Parent:
+            pass
+
+        class Child:
+            pass
+
+        mapper_registry.map_imperatively(Child, child_table)
+        mapper_registry.map_imperatively(
+            Parent, table, properties={'children': relationship(Child)}
+        )
+        for stmt in (
+            clickhouse_select(Parent).final(),
+            self.session.query(Parent).final(),
+        ):
+            with self.subTest(statement_type=type(stmt)):
+                stmt = stmt.options(joinedload(Parent.children)).limit(5)
+                sql = ' '.join(self.compile(stmt, literal_binds=True).split())
+                self.assertIn('FROM t1 FINAL LIMIT 5) AS anon_1', sql)
+                self.assertEqual(sql.count('FINAL'), 1)
+
+    def test_query_modifiers_opt_out_of_caching_when_nested(self):
+        table = self._make_table()
+        query = self.session.query(table.c.x)
+        self.assertIsNotNone(query.statement._generate_cache_key())
+        for modified in (query.final(), query.sample(0.25),
+                         query.limit_by([table.c.x], limit=2)):
+            with self.subTest(query=modified):
+                nested = select(modified.statement.subquery())
+                self.assertIsNone(nested._generate_cache_key())
+
     def test_lambda_functions(self):
         query = self.session.query(
             func.arrayFilter(
@@ -258,6 +342,121 @@ class SelectTestCase(CompilationTestCase):
             "x -> x LIKE '%%World%%', ['Hello', 'abc World']"
             ") AS test"
         )
+
+
+class CoreORMModifierCompilationTestCase(TestCase):
+    @staticmethod
+    def _compile_sql(statement):
+        compiled = statement.compile(
+            dialect=native_dialect(), compile_kwargs={'literal_binds': True}
+        )
+        return ' '.join(str(compiled).split())
+
+    def setUp(self):
+        self.table = Table(
+            't1', MetaData(),
+            Column('x', types.Int32, primary_key=True),
+            Column('items', types.Array(types.Int32)),
+            engines.Memory(),
+        )
+        self.mapper_registry = registry()
+        self.addCleanup(self.mapper_registry.dispose)
+
+        class Model:
+            pass
+
+        self.mapper = self.mapper_registry.map_imperatively(Model, self.table)
+        self.model = Model
+
+    def test_array_join_preserves_aliased_mapped_entity(self):
+        model = aliased(self.model, name='m')
+        stmt = clickhouse_select(model)
+        for add_join, keyword in (
+            (stmt.array_join, 'ARRAY JOIN'),
+            (stmt.left_array_join, 'LEFT ARRAY JOIN'),
+        ):
+            with self.subTest(keyword=keyword):
+                self.assertEqual(
+                    self._compile_sql(add_join(model.items)),
+                    f'SELECT m.x, m.items FROM t1 AS m {keyword} m.items',
+                )
+        self.assertEqual(
+            self._compile_sql(stmt), 'SELECT m.x, m.items FROM t1 AS m'
+        )
+
+    def test_group_by_modifiers_preserve_aliased_mapped_attribute(self):
+        model = aliased(self.model, name='m')
+        stmt = clickhouse_select(model.x).group_by(model.x)
+        for modified, suffix in (
+            (stmt.with_cube(), 'WITH CUBE'),
+            (stmt.with_rollup(), 'WITH ROLLUP'),
+            (stmt.with_totals(), 'WITH TOTALS'),
+        ):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(
+                    self._compile_sql(modified),
+                    f'SELECT m.x FROM t1 AS m GROUP BY m.x {suffix}',
+                )
+
+    def test_array_join_and_group_by_modifiers_target_eager_inner_select(self):
+        child_table = Table(
+            'child', self.table.metadata,
+            Column('id', types.Int32, primary_key=True),
+            Column('parent_id', types.Int32, ForeignKey(self.table.c.x)),
+            engines.Memory(),
+        )
+
+        class Child:
+            pass
+
+        self.mapper_registry.map_imperatively(Child, child_table)
+        self.mapper.add_property('children', relationship(Child))
+        model = self.model
+        stmt = clickhouse_select(model).array_join(model.items).group_by(
+            model.x, model.items
+        ).with_totals().options(joinedload(model.children)).limit(5)
+        sql = self._compile_sql(stmt)
+        self.assertIn(
+            'FROM t1 ARRAY JOIN t1.items GROUP BY t1.x, t1.items '
+            'WITH TOTALS LIMIT 5) AS anon_1 LEFT OUTER JOIN child',
+            sql,
+        )
+        self.assertEqual(sql.count('ARRAY JOIN'), 1)
+        self.assertEqual(sql.count('WITH TOTALS'), 1)
+
+
+class QueryModifierCacheTestCase(TestCase):
+    def test_limit_by_does_not_share_compiled_sql(self):
+        numbers = Table(
+            'numbers', MetaData(), Column('number', types.UInt64),
+            schema='system',
+        )
+        source = select(numbers.c.number).limit(5).subquery()
+        groups = func.intDiv(source.c.number, 10)
+        engine = system_native_session.bind
+        for first in ('plain', 'limited'):
+            with self.subTest(first=first), engine.connect() as connection:
+                cache = {}
+                connection = connection.execution_options(compiled_cache=cache)
+                with make_session(connection) as session:
+                    plain = session.query(source.c.number).order_by(
+                        source.c.number
+                    ).limit(5)
+                    queries = {
+                        'plain': (plain, [0, 1, 2, 3, 4]),
+                        'limited': (plain.limit_by([groups], limit=2), [0, 1]),
+                    }
+                    second = 'limited' if first == 'plain' else 'plain'
+                    for name in (first, second):
+                        query, expected = queries[name]
+                        self.assertEqual([row[0] for row in query.all()],
+                                         expected)
+                    self.assertEqual(
+                        [row[0] for row in plain.limit_by(
+                            [groups], limit=1, offset=2
+                        ).all()], [2]
+                    )
+                    self.assertEqual(len(cache), 1)
 
 
 class JoinTestCase(CompilationTestCase):

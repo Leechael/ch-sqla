@@ -2,6 +2,7 @@ from functools import partial
 
 from sqlalchemy import exc
 from sqlalchemy.sql.base import _generative
+from sqlalchemy.sql.selectable import Select as StandardSelect
 from sqlalchemy.orm.query import Query as BaseQuery
 
 from ..ext.clauses import (
@@ -10,6 +11,7 @@ from ..ext.clauses import (
     LimitByClause,
     sample_clause,
 )
+from ..sql.selectable import Select
 
 
 def _compile_state_factory(orig_compile_state_factory, query, statement,
@@ -19,9 +21,6 @@ def _compile_state_factory(orig_compile_state_factory, query, statement,
     new_stmt._with_cube = query._with_cube
     new_stmt._with_rollup = query._with_rollup
     new_stmt._with_totals = query._with_totals
-    new_stmt._final_clause = query._final
-    new_stmt._sample_clause = sample_clause(query._sample)
-    new_stmt._limit_by_clause = query._limit_by
     new_stmt._array_join = query._array_join
     return rv
 
@@ -37,6 +36,22 @@ class Query(BaseQuery):
 
     def _statement_20(self, *args, **kwargs):
         statement = super(Query, self)._statement_20(*args, **kwargs)
+        if isinstance(statement, StandardSelect) and (
+            self._final is not None
+            or self._sample is not None
+            or self._limit_by is not None
+        ):
+            # Use the uncacheable CH SELECT only for these modifiers. The
+            # standard cache key would be identical to the unmodified query.
+            modified = Select()
+            modified.__dict__.update(
+                statement.__dict__,
+                _final_clause=self._final,
+                _sample_clause=sample_clause(self._sample),
+                _limit_by_clause=self._limit_by,
+            )
+            statement = modified
+
         statement._compile_state_factory = partial(
             _compile_state_factory, statement._compile_state_factory, self
         )
