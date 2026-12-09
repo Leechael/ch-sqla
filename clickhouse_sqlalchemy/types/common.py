@@ -1,4 +1,7 @@
+import enum
+import re
 from collections.abc import Mapping
+from itertools import count
 from typing import Type, Union
 
 from sqlalchemy import types
@@ -206,6 +209,14 @@ class DateTime64(DateTime, ClickHouseTypeEngine):
         super(DateTime64, self).__init__(timezone=timezone)
 
 
+class _ReflectedEnumLabels:
+    def __init__(self, options):
+        self.options = tuple(options.items())
+
+    def __call__(self, enum_class):
+        return [label for label, _ in self.options]
+
+
 class Enum(types.Enum, ClickHouseTypeEngine):
     __visit_name__ = 'enum'
     native_enum = True
@@ -215,6 +226,42 @@ class Enum(types.Enum, ClickHouseTypeEngine):
             enums = kw.get('_enums', ())  # passed as keyword
 
         super(Enum, self).__init__(*enums, **kw, convert_unicode=False)
+
+    @classmethod
+    def _from_reflection(cls, name, options):
+        enum_name = f'{name}_enum'
+        private_prefix = f'_{enum_name}__'
+        candidates = (f'_ch_enum_{suffix}' for suffix in count())
+        unused_names = (
+            candidate for candidate in candidates if candidate not in options
+        )
+        members = {}
+        for label, value in options.items():
+            member = label
+            # Python reserves _sunder_ and __dunder__ names, but not _ or __.
+            # Python 3.9 also raises on a bare private prefix.
+            if label in ('', 'mro', private_prefix) or re.fullmatch(
+                r'(_{1,2})[^_](?:.*[^_])?\1', label, re.DOTALL
+            ):
+                member = next(unused_names)
+            members[member] = value
+
+        enum_class = enum.Enum(enum_name, members)
+        # Private-looking names can become class attributes instead of members.
+        kept = enum_class.__members__
+        if len(kept) != len(members):
+            members = {
+                member if member in kept else next(unused_names): value
+                for member, value in members.items()
+            }
+            enum_class = enum.Enum(enum_name, members)
+
+        # Keep SQLAlchemy's bind/result lookup on database labels, not
+        # generated Python names. Carry the same mapping through type copies.
+        labels = None
+        if members.keys() != options.keys():
+            labels = _ReflectedEnumLabels(options)
+        return cls(enum_class, values_callable=labels)
 
 
 class Enum8(Enum):

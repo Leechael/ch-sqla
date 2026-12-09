@@ -4,11 +4,12 @@ from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
 from sqlalchemy import (
-    Column, MetaData, cast, create_engine, literal, literal_column, select, text,
+    Column, MetaData, bindparam, cast, create_engine, func, literal,
+    literal_column, select, text,
 )
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine.interfaces import ExecuteStyle
-from sqlalchemy.exc import SAWarning
+from sqlalchemy.exc import SAWarning, StatementError
 from sqlalchemy.sql import type_api
 from sqlalchemy.sql.ddl import CreateTable
 from sqlalchemy.types import NullType
@@ -635,23 +636,72 @@ class FlattenedNestedInsertExecutionTestCase(TestCase):
             }
         )
 
-    def test_flatten_nested_direct_dotted_keys_documented_unsupported(self):
-        # SQLAlchemy Core drops dotted keys that are not Table columns before
-        # the dialect hook sees parameters; stage one documents this behavior.
+    def test_flatten_nested_rejects_direct_dotted_bind_keys(self):
+        for execute, single_method in (
+            (self._execute_with_http_cursor_patch, 'execute'),
+            (self._execute_with_native_cursor_patch, 'executemany'),
+        ):
+            for cursor_method, rows in (
+                (single_method,
+                 {'id': 1, 'members.name': ['alice'], 'members.age': [34]}),
+                ('executemany', [
+                    {'id': 1}, {'id': 2, 'members.name': ['bob']},
+                ]),
+                ('executemany', [
+                    {'id': 1, 'members': {'name': [], 'age': []}},
+                    {'id': 2, 'members': {'name': [], 'age': []},
+                     'members.name': ['bob']},
+                ]),
+            ):
+                with self.subTest(execute=execute.__name__, rows=rows):
+                    with self.assertRaisesRegex(
+                        StatementError,
+                        r"'members\.name'.*mapping under 'members'",
+                    ) as caught:
+                        execute(cursor_method, rows)
+                    self.assertIsInstance(caught.exception.orig, ValueError)
+
+    def test_flatten_nested_leaves_unrelated_extra_bind_keys_ignored(self):
         statement, parameters = self._execute_with_http_cursor_patch(
-            'execute',
-            {
-                'id': 1,
-                'members.name': ['alice'],
-                'members.age': [34],
-            }
+            'execute', {'id': 1, 'unknown': 2, 'members.unknown': [3]}
         )
 
-        self.assertEqual(
-            statement,
-            'INSERT INTO family (id) VALUES (%(id)s)'
-        )
+        self.assertEqual(statement, 'INSERT INTO family (id) VALUES (%(id)s)')
         self.assertEqual(parameters, {'id': 1})
+
+    def test_flatten_nested_accepts_dotted_bind_used_by_sql_default(self):
+        table = Table(
+            'default_family', MetaData(),
+            Column('id', types.UInt32),
+            Column('label', types.String, default=func.coalesce(
+                bindparam('members.name'), 'none'
+            )),
+            Column('members', types.Nested(Column('name', types.String))),
+            engines.Memory(),
+        )
+        statement, parameters = self._execute_with_http_cursor_patch(
+            'execute', {'id': 1, 'members.name': 'alice'},
+            insert_stmt=table.insert(),
+        )
+
+        self.assertIn('coalesce(%(members.name)s,', statement)
+        self.assertEqual(parameters['members.name'], 'alice')
+
+    def test_flatten_nested_accepts_declared_dotted_array_columns(self):
+        table = Table(
+            'flat_family', MetaData(),
+            Column('id', types.UInt32),
+            Column('members.name', types.Array(types.String)),
+            Column('members.age', types.Array(types.UInt8)),
+            engines.Memory(),
+        )
+        row = {'id': 1, 'members.name': ['alice'], 'members.age': [34]}
+        statement, parameters = self._execute_with_http_cursor_patch(
+            'execute', row, insert_stmt=table.insert(),
+        )
+
+        self.assertIn('(id, "members.name", "members.age")', statement)
+        self.assertEqual(parameters, row)
 
     def test_flatten_nested_insert_select_not_expanded(self):
         captured = []

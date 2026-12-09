@@ -1,4 +1,5 @@
-from sqlalchemy import Column, func, exc, text
+import pytest
+from sqlalchemy import Column, MetaData, func, exc, text
 from sqlalchemy.sql.ddl import CreateTable
 
 from clickhouse_sqlalchemy import types, engines, get_declarative_base, Table
@@ -7,7 +8,49 @@ from clickhouse_sqlalchemy.sql.ddl import (
     ttl_to_disk,
     ttl_to_volume,
 )
+from clickhouse_sqlalchemy.drivers.base import clickhouse_dialect
 from tests.testcase import CompilationTestCase
+
+
+REPLICATED_DEFAULT_CASES = [
+    (engines.ReplicatedMergeTree, {}, ''),
+    (engines.ReplicatedAggregatingMergeTree, {}, ''),
+    (engines.ReplicatedCollapsingMergeTree, {'sign_col': 'sign'}, 'sign'),
+    (engines.ReplicatedVersionedCollapsingMergeTree,
+     {'sign_col': 'sign', 'version_col': 'version'}, 'sign, version'),
+    (engines.ReplicatedReplacingMergeTree,
+     {'version': 'version', 'is_deleted': 'deleted'}, 'version, deleted'),
+    (engines.ReplicatedSummingMergeTree,
+     {'columns': ('value', 'version')}, '(value, version)'),
+]
+
+
+@pytest.mark.parametrize('engine_cls,kwargs,params', REPLICATED_DEFAULT_CASES)
+def test_replicated_engine_defaults_ddl(engine_cls, kwargs, params):
+    table = Table(
+        'events', MetaData(),
+        Column('id', types.UInt64),
+        Column('sign', types.Int8),
+        Column('version', types.UInt64),
+        Column('deleted', types.UInt8),
+        Column('value', types.UInt64),
+        engine_cls(order_by='id', **kwargs)
+    )
+    ddl = str(CreateTable(table).compile(dialect=clickhouse_dialect))
+
+    assert f'ENGINE = {engine_cls.__name__}({params})\n' in ddl
+    assert 'ORDER BY id' in ddl
+
+
+@pytest.mark.parametrize('engine_cls,kwargs,_params', REPLICATED_DEFAULT_CASES)
+@pytest.mark.parametrize('replica_kwargs', [
+    {'table_path': '/path'},
+    {'replica_name': 'name'},
+])
+def test_replicated_engine_requires_path_and_replica_together(
+        engine_cls, kwargs, _params, replica_kwargs):
+    with pytest.raises(ValueError, match='table_path and replica_name'):
+        engine_cls(order_by='id', **kwargs, **replica_kwargs)
 
 
 class EngineTestCaseBase(CompilationTestCase):
@@ -348,6 +391,20 @@ class SummingMergeTreeTestCase(EngineTestCaseBase):
             "PARTITION BY date "
             "ORDER BY (date, x)"
         )
+
+
+@pytest.mark.parametrize('engine_cls,replica_args', [
+    pytest.param(engines.ReplacingMergeTree, (), id='non-replicated'),
+    pytest.param(
+        engines.ReplicatedReplacingMergeTree, ('/table/path', 'name'),
+        id='replicated'
+    ),
+])
+def test_replacing_merge_tree_is_deleted_requires_version(
+        engine_cls, replica_args):
+    with pytest.raises(
+            ValueError, match='^is_deleted requires a version column$'):
+        engine_cls(*replica_args, is_deleted='deleted', order_by='id')
 
 
 class ReplacingMergeTreeTestCase(EngineTestCaseBase):

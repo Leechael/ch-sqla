@@ -1,12 +1,12 @@
 
 
 def parse_columns(str_columns, delimeter=',', quote_symbol='`',
-                  escape_symbol='\\'):
+                  escape_symbol='\\', keep_quotes=False):
     if not str_columns:
         return []
 
     in_column = False
-    quoted = False
+    quoted = None
     prev_symbol = None
     brackets_count = 0
 
@@ -21,25 +21,28 @@ def parse_columns(str_columns, delimeter=',', quote_symbol='`',
         elif x == ' ' and not in_column:
             continue
 
-        elif x == '(':
+        elif x == '(' and not quoted:
             brackets_count += 1
             col += x
 
-        elif x == ')':
+        elif x == ')' and not quoted:
             brackets_count -= 1
             col += x
 
         else:
-            if x == quote_symbol:
+            if x in quote_symbol and (quoted is None or x == quoted):
                 if prev_symbol != escape_symbol:
-                    if not quoted:
-                        quoted = True
+                    if quoted is None:
+                        quoted = x
                         in_column = True
                     else:
-                        quoted = False
+                        quoted = None
                         in_column = False
-                else:
+                elif not keep_quotes:
                     col = col[:-1] + x
+
+                if keep_quotes:
+                    col += x
 
             else:
                 if not in_column:
