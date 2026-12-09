@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import ANY, Mock
 
 import pytest
@@ -6,6 +7,7 @@ from sqlalchemy import (
 )
 
 from clickhouse_sqlalchemy import types
+from clickhouse_sqlalchemy.drivers.http.connector import Cursor
 from clickhouse_sqlalchemy.drivers.http.transport import RequestsTransport
 from tests.testcase import HttpSessionTestCase, HttpEngineTestCase
 from tests.util import require_server_version
@@ -35,6 +37,60 @@ class CursorTestCase(HttpSessionTestCase, HttpEngineTestCase):
             dict(rv.context.execution_options), {"settings": {"final": 1}}
         )
         self.assertListEqual(list(rv), [(x,) for x in range(5)])
+
+
+def make_cursor(row_count, stream=False):
+    response = (['number'], ['UInt64'], *([n] for n in range(row_count)))
+    transport = Mock()
+    transport.execute.side_effect = lambda *args, **kwargs: iter(response)
+    cursor = Cursor(SimpleNamespace(transport=transport, _prefetch=not stream))
+    cursor.execute('SELECT number FROM system.numbers')
+    return cursor
+
+
+@pytest.mark.parametrize('stream', (False, True))
+def test_http_cursor_interleaves_fetch_methods(stream):
+    cursor = make_cursor(8, stream=stream)
+    assert cursor.rowcount == -1
+    assert cursor.arraysize == 1
+    cursor.arraysize = 4
+
+    assert cursor.fetchone() == [0]
+    assert cursor.fetchmany(2) == [[1], [2]]
+    assert cursor.fetchmany(0) == []
+    assert cursor.fetchone() == [3]
+    assert cursor.fetchmany() == [[4]]
+    assert cursor.fetchall() == [[5], [6], [7]]
+    assert cursor.fetchone() is None
+    assert cursor.fetchmany(3) == []
+    assert cursor.fetchall() == []
+    assert cursor.rowcount == -1
+
+    cursor.execute('SELECT number FROM system.numbers')
+    assert cursor.arraysize == 4
+    assert cursor.fetchmany(10) == [[n] for n in range(8)]
+
+
+def test_buffered_fetchmany_keeps_slice_size_semantics():
+    cursor = make_cursor(5)
+    assert cursor.fetchmany(-6) == []
+    assert cursor.fetchmany(-2) == [[0], [1], [2]]
+    assert cursor.fetchone() == [3]
+    assert cursor.fetchmany(None) == [[4]]
+    assert cursor.fetchall() == [[4]]
+    assert cursor.fetchall() == []
+
+
+def test_buffered_fetchone_does_not_shift_remaining_rows():
+    class TailPopOnlyList(list):
+        def pop(self, index=-1):
+            assert index == -1, 'fetchone must not shift remaining rows'
+            return super().pop(index)
+
+    cursor = make_cursor(32)
+    cursor._rows = TailPopOnlyList(cursor._rows)
+    assert [cursor.fetchone() for _ in range(32)] == [[n] for n in range(32)]
+    assert cursor.fetchone() is None
 
 
 @pytest.fixture

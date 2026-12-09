@@ -2,6 +2,31 @@
 Types
 =====
 
+.. _http-array-results:
+
+HTTP array results
+------------------
+
+Typed HTTP results return Python lists for ``Array`` columns with these
+ClickHouse element types:
+
+* ``String`` and ``Bool``.
+* ``Int8`` through ``Int256`` and ``UInt8`` through ``UInt256``.
+* ``Float32`` and ``Float64``.
+* ``Nothing``, as in a bare empty array or an array containing only NULLs
+  (``Array(Nullable(Nothing))``).
+
+Supported arrays can be nested and can have nullable elements. For example,
+``Array(Nullable(String))`` distinguishes the string ``'NULL'`` from a NULL
+value returned as Python ``None``. ClickHouse does not allow wrapping an
+entire array in ``Nullable``.
+
+Previously, HTTP returned text for all array types. An array with an element
+type outside the list above, such as ``Decimal``, ``Date``, ``DateTime``,
+``FixedString``, ``UUID``, ``LowCardinality``, ``Tuple`` or ``Map``, still
+returns its entire column value as text, even when the unsupported type
+appears inside a nested array. Raw HTTP output is unchanged.
+
 .. _nested-columns:
 
 Nested columns
@@ -47,8 +72,8 @@ members. ``name_`` refers to the child named ``name`` without colliding with
 SQLAlchemy's own column ``name`` attribute.
 
 For HTTP, use the same synchronous example with this engine. Pass ClickHouse
-settings in ``ch_settings``, not as top-level URL query parameters. HTTP may
-return arrays as strings rather than Python lists.
+settings in ``ch_settings``, not as top-level URL query parameters. See
+:ref:`http-array-results` for the array types that HTTP returns as lists.
 
 .. code-block:: python
 

@@ -10,7 +10,7 @@ import requests
 
 from ...exceptions import DatabaseException
 from .exceptions import HTTPException
-from .utils import parse_tsv
+from .utils import array_field_reader, parse_tsv, parse_tsv_field
 
 
 DEFAULT_DDL_TIMEOUT = None
@@ -109,16 +109,22 @@ def _get_type(type_str):
     return None
 
 
+def _convert_tsv_field(converter, errors, field):
+    value = parse_tsv_field(field, errors)
+    return converter(value) if converter else value
+
+
 class RequestsTransport(object):
 
     def __init__(
             self,
             db_url, db_name, username, password,
-            timeout=None, ch_settings=None,
-            **kwargs):
+            timeout=None, ch_settings=None, *,
+            session_id=None, **kwargs):
 
         self.db_url = db_url
         self.db_name = db_name
+        self.session_id = session_id
         self.auth = None
         if username is not None or password is not None:
             self.auth = (
@@ -186,16 +192,30 @@ class RequestsTransport(object):
                 f'expected names and types in {TYPED_RESULT_FORMAT}.',
             )
 
-        convs = [_get_type(type_) for type_ in types]
+        array_readers = [
+            array_field_reader(type_, self.unicode_errors) for type_ in types
+        ]
+        readers = [
+            reader or partial(
+                _convert_tsv_field, _get_type(type_), self.unicode_errors,
+            )
+            for reader, type_ in zip(array_readers, types)
+        ]
+        has_array_reader = any(array_readers)
 
         yield names
         yield types
 
         for line in lines:
-            yield [
-                (conv(x) if conv else x)
-                for x, conv in zip(parse_tsv(line, self.unicode_errors), convs)
-            ]
+            # Arrays have their own quoted-string escapes. Unescaping the
+            # whole field here would erase delimiters before parsing them.
+            fields = line.split(b'\t')
+            if has_array_reader and len(fields) != len(readers):
+                raise self._result_error(
+                    r, 'Invalid ClickHouse HTTP row; expected '
+                    f'{len(readers)} fields, got {len(fields)}.',
+                )
+            yield [read(field) for read, field in zip(readers, fields)]
 
     @staticmethod
     def _result_error(response, message):
@@ -218,7 +238,9 @@ class RequestsTransport(object):
 
     def _send(self, data, params=None, stream=False):
         data = data.encode('utf-8')
-        params = params or {}
+        params = dict(params or {})
+        if self.session_id is not None:
+            params.setdefault('session_id', self.session_id)
         params['database'] = self.db_name
         params.update(self.ch_settings)
 
