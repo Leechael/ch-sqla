@@ -95,6 +95,9 @@ def _get_type(type_str):
     result = converters.get(type_str)
     if result is not None:
         return result
+    if type_str.startswith('DateTime(') and type_str.endswith(')'):
+        # ClickHouse already rendered the wall time in the named timezone.
+        return converters['DateTime']
     # sometimes type_str is DateTime64(x)
     if type_str.startswith('DateTime64'):
         return converters['DateTime64']

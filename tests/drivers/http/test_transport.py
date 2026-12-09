@@ -26,7 +26,9 @@ try:
 except ImportError:
     pendulum = None
 else:
-    from clickhouse_sqlalchemy.types.pendulum import PendulumDateTime64
+    from clickhouse_sqlalchemy.types.pendulum import (
+        PendulumDateTime, PendulumDateTime64,
+    )
 
 
 class HTTPAuthTestCase(TestCase):
@@ -197,6 +199,31 @@ class ResultFormatTestCase(TestCase):
                     with self.assertRaisesRegex(ValueError, 'ClickHouse Bool'):
                         self.cursor.execute('SELECT b')
 
+    @mock.activate
+    def test_parse_datetime_timezones(self):
+        mock.post(
+            self.url,
+            body=(
+                'bare\tutc\tlocal\n'
+                "DateTime\tDateTime(\\'UTC\\')\t"
+                "Nullable(DateTime(\\'America/New_York\\'))\n"
+                '2024-07-15 11:00:00\t2024-07-15 11:00:00\t'
+                '2024-07-15 07:00:00\n'
+                '2024-07-15 11:00:00\t2024-07-15 11:00:00\t\\N\n'
+            ),
+        )
+        self.cursor.execute('SELECT bare, utc, local')
+        self.assertEqual([col[:2] for col in self.cursor.description], [
+            ('bare', 'DateTime'),
+            ('utc', "DateTime('UTC')"),
+            ('local', "Nullable(DateTime('America/New_York'))"),
+        ])
+        utc = datetime(2024, 7, 15, 11)
+        local = datetime(2024, 7, 15, 7)
+        self.assertEqual(self.cursor.fetchall(), [
+            [utc, utc, local], [utc, utc, None],
+        ])
+
     def test_parse_datetime64_precisions(self):
         for precision, microsecond in enumerate((
             0, 100000, 120000, 123000, 123400, 123450, 123456,
@@ -236,6 +263,7 @@ class ResultFormatTestCase(TestCase):
             ('DateTime64(9)', '1234567Z'),
             ('DateTime64(9)', '1234567890'),
             ('DateTime', '123456789'),
+            ("DateTime('UTC')", '123456789'),
         ):
             case = self.subTest(type_=type_, fraction=fraction)
             with case, RequestsMock() as mocker:
@@ -355,6 +383,55 @@ def test_datetime64_select(use_pendulum):
         assert value == timestamp.replace(tzinfo=tzinfo)
         assert value.tzinfo == tzinfo
     assert row.missing is None
+
+
+@pytest.mark.parametrize('use_pendulum', (
+    False,
+    pytest.param(True, marks=pytest.mark.skipif(
+        pendulum is None, reason='Pendulum is not installed',
+    )),
+), ids=('datetime', 'pendulum'))
+def test_datetime_timezone_select(use_pendulum):
+    type_ = PendulumDateTime if use_pendulum else types.DateTime
+    statement = text("""
+        SELECT toDateTime(epoch, 'UTC') AS utc,
+               toDateTime(epoch, 'America/New_York') AS local,
+               CAST(NULL AS Nullable(DateTime('America/New_York'))) AS missing
+        FROM (SELECT arrayJoin([1721041200, 1730611800, 1730615400]) AS epoch)
+        ORDER BY epoch
+    """).columns(utc=type_('UTC'), local=type_('America/New_York'))
+    with Session() as session:
+        engine = create_engine(system_http_uri, connect_args={
+            'http_session': session, 'stream': True,
+        })
+        try:
+            with engine.connect() as connection:
+                rows = connection.execute(statement, execution_options={
+                    'settings': {'date_time_output_format': "'simple'"},
+                }).all()
+        finally:
+            engine.dispose()
+
+    utc_times = (
+        datetime(2024, 7, 15, 11),
+        datetime(2024, 11, 3, 5, 30),
+        datetime(2024, 11, 3, 6, 30),
+    )
+    # The simple TSV format writes both instants at fall-back identically.
+    local_times = (
+        datetime(2024, 7, 15, 7),
+        datetime(2024, 11, 3, 1, 30),
+        datetime(2024, 11, 3, 1, 30),
+    )
+    value_type = pendulum.DateTime if use_pendulum else datetime
+    tzinfo = pendulum.UTC if use_pendulum else None
+    assert len(rows) == len(utc_times)
+    for row, utc, local in zip(rows, utc_times, local_times):
+        assert type(row.utc) is type(row.local) is value_type
+        assert row.utc.tzinfo == row.local.tzinfo == tzinfo
+        assert row.utc == utc.replace(tzinfo=tzinfo)
+        assert row.local == local.replace(tzinfo=tzinfo)
+        assert row.missing is None
 
 
 class TransportCase(HttpSessionTestCase):
