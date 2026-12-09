@@ -1,8 +1,10 @@
 import json
+from clickhouse_driver.errors import UnknownTypeError
 from sqlalchemy import Column, text, inspect, func
 from sqlalchemy.sql.ddl import CreateTable
 
 from clickhouse_sqlalchemy import types, engines, Table
+from clickhouse_sqlalchemy.exceptions import DatabaseException
 from tests.testcase import BaseTestCase, CompilationTestCase
 from tests.util import class_name_func
 from parameterized import parameterized_class
@@ -46,7 +48,15 @@ class JSONTestCase(BaseTestCase):
                 text('SET allow_experimental_object_type = 1;')
             )
             self.session.execute(text(self.compile(CreateTable(self.table))))
-            self.session.execute(self.table.insert(), [{'x': data}])
+            try:
+                self.session.execute(self.table.insert(), [{'x': data}])
+            except DatabaseException as exc:
+                if (
+                    isinstance(exc.orig, UnknownTypeError)
+                    and exc.orig.message == 'Unknown type JSON'
+                ):
+                    self.skipTest('Native driver does not support the JSON type')
+                raise
             coltype = inspect(self.session.bind).get_columns('test')[0]['type']
             self.assertIsInstance(coltype, types.JSON)
             # https://clickhouse.com/docs/en/sql-reference/functions/json-functions#tojsonstring
