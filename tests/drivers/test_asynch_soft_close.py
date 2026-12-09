@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import asynch
 import leb128
 import pytest
+import pytest_asyncio
 import sqlalchemy.dialects
 import sqlalchemy.ext.asyncio
 from asynch.proto import constants
@@ -342,8 +343,8 @@ class _PoolWire:
         self.close()
 
 
-@pytest.fixture
-def native_pool(monkeypatch):
+@pytest_asyncio.fixture
+async def native_pool(monkeypatch):
     wires = []
     configure_next_wire = []
     attached = asyncio.Event()
