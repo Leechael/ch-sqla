@@ -1,5 +1,7 @@
 import asynch
 
+from sqlalchemy import exc
+from sqlalchemy.engine import Connection
 from sqlalchemy.sql.elements import TextClause
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
@@ -63,6 +65,38 @@ class ClickHouseDialect_asynch(ClickHouseDialect_native):
     @classmethod
     def get_pool_class(cls, url):
         return AsyncAdaptedQueuePool
+
+    def do_ping(self, dbapi_connection):
+        try:
+            dbapi_connection.ping(reconnect=False)
+        except self.loaded_dbapi.Error as error:
+            if isinstance(error, (asynch.errors.InterfaceError,
+                                  asynch.errors.PartiallyConsumedQueryError)):
+                # SQLAlchemy discards the record on any checkout error. Do not
+                # abort a transport in use by a query or another live loop.
+                dbapi_connection._skip_pool_termination = True
+
+            if hasattr(self, '_do_ping_w_event'):
+                raise
+
+            # Older pools call do_ping directly. Match the error handling
+            # their DefaultDialect.do_ping used to do around SELECT 1.
+            is_disconnect = self.is_disconnect(error, dbapi_connection, None)
+            if self._has_events:
+                try:
+                    Connection._handle_dbapi_exception_noconnection(
+                        error, self, is_disconnect=is_disconnect,
+                        invalidate_pool_on_disconnect=False,
+                    )
+                except exc.StatementError as wrapped:
+                    is_disconnect = wrapped.connection_invalidated
+            if is_disconnect:
+                return False
+            raise
+        return True
+
+    def do_terminate(self, dbapi_connection):
+        dbapi_connection.terminate_from_pool()
 
     def is_disconnect(self, e, connection, cursor):
         if getattr(cursor, '_stream_failure', None) is not None:

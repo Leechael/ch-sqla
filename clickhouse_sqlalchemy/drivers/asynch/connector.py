@@ -316,21 +316,25 @@ class AsyncAdapt_asynch_dbapi:
         settings = kwargs.get('settings', {})
         if 'join_use_nulls' not in settings:
             kwargs = {**kwargs, 'settings': {**settings, 'join_use_nulls': 1}}
-        return AsyncAdapt_asynch_connection(
-            self,
-            self.asynch.connection.Connection(*args, **kwargs)
-        )
+        connection = self.asynch.connection.Connection(*args, **kwargs)
+        # A fresh pool record skips pre-ping, so finish the handshake first.
+        await_only(connection.connect())
+        return AsyncAdapt_asynch_connection(self, connection)
 
 
 class AsyncAdapt_asynch_connection(AdaptedConnection):
     await_ = staticmethod(await_only)
-    __slots__ = ('dbapi', '_execute_mutex', '_streaming_cursor')
+    __slots__ = (
+        'dbapi', '_execute_mutex', '_streaming_cursor',
+        '_skip_pool_termination',
+    )
 
     def __init__(self, dbapi, connection):
         self.dbapi = dbapi
         self._connection = connection
         self._execute_mutex = asyncio.Lock()
         self._streaming_cursor = None
+        self._skip_pool_termination = False
 
     def _ensure_idle(self):
         if self._streaming_cursor is not None:
@@ -348,8 +352,13 @@ class AsyncAdapt_asynch_connection(AdaptedConnection):
 
     async def _ping_async(self):
         async with self._execute_mutex:
-            self._ensure_idle()
             return await self._connection.ping()
+
+    def terminate_from_pool(self):
+        if self._skip_pool_termination:
+            self._skip_pool_termination = False
+        else:
+            self.terminate()
 
     def character_set_name(self):
         character_set_name = getattr(

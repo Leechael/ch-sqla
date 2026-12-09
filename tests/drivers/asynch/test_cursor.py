@@ -322,29 +322,32 @@ async def test_pool_pre_ping_replaces_network_disconnected_connection(
         max_overflow=0,
         pool_pre_ping=True,
     )
-    original_execute = AsyncAdapt_asynch_cursor.execute
-    failed_ping = False
+    original_ping = asynch.connection.Connection.ping
+    failed_pings = []
 
-    def fail_first_ping(self, operation, params=None, context=None):
-        nonlocal failed_ping
-        if operation == 'SELECT 1' and not failed_ping:
-            failed_ping = True
+    async def fail_checkout_ping(self):
+        if self is driver:
+            failed_pings.append(self)
             raise asynch.errors.NetworkError('connection lost')
-        return original_execute(self, operation, params, context)
+        return await original_ping(self)
 
     try:
         async with engine.connect() as connection:
-            assert (await connection.execute(text('SELECT 42'))).scalar() == 42
+            raw = await connection.get_raw_connection()
+            driver = raw.dbapi_connection.driver_connection
+            assert await connection.scalar(text('SELECT 42')) == 42
 
         monkeypatch.setattr(
-            AsyncAdapt_asynch_cursor,
-            'execute',
-            fail_first_ping,
+            asynch.connection.Connection, 'ping', fail_checkout_ping
         )
         async with engine.connect() as connection:
-            assert (await connection.execute(text('SELECT 42'))).scalar() == 42
+            raw = await connection.get_raw_connection()
+            replacement = raw.dbapi_connection.driver_connection
+            assert replacement is not driver and replacement.connected
+            assert await connection.scalar(text('SELECT 42')) == 42
 
-        assert failed_ping is True
+        assert failed_pings == [driver]
+        assert not driver.connected
     finally:
         await engine.dispose()
 

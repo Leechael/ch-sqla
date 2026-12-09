@@ -5,7 +5,7 @@
 groups = ["default", "coverage", "docs", "lint", "test"]
 strategy = ["inherit_metadata"]
 lock_version = "4.5.0"
-content_hash = "sha256:31f1e36e316f134eba9ee9231b9fe90d4f5ac931e8deb92b4f6fe8d4477a10b1"
+content_hash = "sha256:be6cefd9ab369e13210936ed5e93399914fb7c516aa4df2f79989b158520412b"
 
 [[metadata.targets]]
 requires_python = "~=3.9"
@@ -43,15 +43,15 @@ name = "asynch"
 version = "0.4.0"
 requires_python = ">=3.9,<4.0"
 git = "https://github.com/Leechael/asynch.git"
-ref = "532c53e871d61de49ce6ecd77b4864d5dd7a28f3"
-revision = "532c53e871d61de49ce6ecd77b4864d5dd7a28f3"
+ref = "9173d4676adbbbf1d0cc02aa4cd9b7392dfd04f0"
+revision = "9173d4676adbbbf1d0cc02aa4cd9b7392dfd04f0"
 summary = "An asyncio driver for ClickHouse with native TCP support"
 groups = ["default"]
 dependencies = [
     "ciso8601<3.0.0,>=2.3.2",
     "leb128<2.0.0,>=1.0.8",
     "lz4<5.0.0,>=4.4.3",
-    "pytz<2026.0,>=2025.1",
+    "pytz<2027.0,>=2025.1",
     "tzlocal<6.0.0,>=5.3.1",
     "zstd<2.0.0.0,>=1.5.6.6",
 ]
