@@ -4,7 +4,7 @@ build-backend = "pdm.backend"
 
 [project]
 name = "ch-sqla"
-version = "0.3.3rc6"
+version = "0.4.0"
 description = "Simple ClickHouse SQLAlchemy Dialect"
 readme = "README.rst"
 requires-python = ">=3.9,<4"
@@ -40,16 +40,16 @@ dependencies = [
     "SQLAlchemy>=2.0.0,<2.1.0",
     "requests",
     "clickhouse-driver>=0.1.2",
-    "asynch @ git+https://github.com/Leechael/asynch.git@9173d4676adbbbf1d0cc02aa4cd9b7392dfd04f0",
+    "ch-asyncio>=0.5.0",
 ]
 
 [project.optional-dependencies]
 pendulum = ["pendulum>=3.0"]
 
 [project.urls]
-Documentation = "https://clickhouse-sqlalchemy.readthedocs.io"
-Changes = "https://github.com/Leechael/clickhouse-sqlalchemy/blob/main/CHANGELOG.md"
-Repository = "https://github.com/Leechael/clickhouse-sqlalchemy"
+Documentation = "https://github.com/Leechael/ch-sqla/tree/main/docs"
+Changes = "https://github.com/Leechael/ch-sqla/blob/main/CHANGELOG.md"
+Repository = "https://github.com/Leechael/ch-sqla"
 Upstream = "https://github.com/xzkostyan/clickhouse-sqlalchemy"
 
 [project.entry-points."sqlalchemy.dialects"]

@@ -25,7 +25,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install build tools
-        run: python -m pip install --upgrade pip pdm twine
+        run: python -m pip install --upgrade pip packaging pdm twine
       - name: Verify release metadata
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -36,24 +36,32 @@ jobs:
           import os
           import tomllib
 
-          with open("pyproject.toml", "rb") as f:
-              data = tomllib.load(f)
+          from packaging.requirements import Requirement
+          from packaging.utils import canonicalize_name
+          from packaging.version import Version
 
-          project = data["project"]
-          version = project["version"]
-          assert project["name"] == "ch-sqla", f"Unexpected package name: {project['name']!r}"
+          with open("pyproject.toml", "rb") as f:
+              project = tomllib.load(f)["project"]
+
+          name = canonicalize_name(project["name"], validate=True)
+          version = Version(project["version"])
+          assert name == "ch-sqla", f"Unexpected package name: {project['name']!r}"
+
+          requirements = list(project.get("dependencies", []))
+          for extra in project.get("optional-dependencies", {}).values():
+              requirements.extend(extra)
+          for dep in requirements:
+              assert Requirement(dep).url is None, (
+                  f"PyPI rejects direct URL dependencies: {dep!r}. "
+                  "Replace with a PyPI requirement before publishing."
+              )
 
           if os.environ["EVENT_NAME"] == "release":
               tag = os.environ["RELEASE_TAG"].removeprefix("v")
-              assert tag == version, (
+              assert tag == str(version), (
                   f"Release tag {os.environ['RELEASE_TAG']!r} does not match "
-                  f"pyproject.toml version {version!r}"
+                  f"pyproject.toml version {str(version)!r}"
               )
-              for dep in project.get("dependencies", []):
-                  assert " @ " not in dep, (
-                      f"PyPI rejects direct URL dependencies: {dep!r}. "
-                      "Replace with a PyPI requirement (e.g. ch-asyncio>=...) before publishing."
-                  )
 
           with open("clickhouse_sqlalchemy/__init__.py", "r", encoding="utf-8") as f:
               tree = ast.parse(f.read(), filename="clickhouse_sqlalchemy/__init__.py")
@@ -63,16 +71,16 @@ jobs:
                   for target in node.targets:
                       if isinstance(target, ast.Name) and target.id == "VERSION":
                           init_version = ".".join(str(x) for x in ast.literal_eval(node.value))
-          assert init_version == version, (
+          assert init_version is not None and Version(init_version) == version, (
               f"clickhouse_sqlalchemy.__version__ ({init_version!r}) does not match "
-              f"pyproject.toml version ({version!r})"
+              f"pyproject.toml version ({str(version)!r})"
           )
-          print(f"Verified package {project['name']} version {version}")
+          print(f"Verified package {name} version {version}")
           PY
       - name: Build distributions
         run: pdm build
       - name: Check distributions
-        run: twine check dist/*
+        run: twine check --strict dist/*
       - name: Upload built distributions
         uses: actions/upload-artifact@v4
         with:

@@ -9,8 +9,8 @@ ch-sqla
    :target: https://pypi.org/project/ch-sqla/
    :alt: Python versions
 
-.. image:: https://img.shields.io/github/license/Leechael/clickhouse-sqlalchemy.svg
-   :target: https://github.com/Leechael/clickhouse-sqlalchemy/blob/main/LICENSE
+.. image:: https://img.shields.io/github/license/Leechael/ch-sqla.svg
+   :target: https://github.com/Leechael/ch-sqla/blob/main/LICENSE
    :alt: License
 
 ClickHouse dialect for SQLAlchemy 2.0 and Alembic.
@@ -30,7 +30,7 @@ Highlights
 - **Three ClickHouse transports**:
   - **HTTP** (``clickhouse://``, ``clickhouse+http://``) via ``requests``
   - **Native TCP** (``clickhouse+native://``) via `clickhouse-driver <https://github.com/mymarilyn/clickhouse-driver>`_
-  - **Async Native TCP** (``clickhouse+asynch://``) via `ch-asyncio <https://pypi.org/project/ch-asyncio/>`_ (`Leechael/asynch <https://github.com/Leechael/asynch>`_)
+  - **Async Native TCP** (``clickhouse+asynch://``) via `ch-asyncio <https://pypi.org/project/ch-asyncio/>`_ (`source <https://github.com/Leechael/ch-asyncio>`_)
 - **ClickHouse-aware DDL, queries, and reflection**: MergeTree family engines,
   ``FINAL``, ``SAMPLE``, ``ARRAY JOIN``, ``LIMIT BY``, ``WITH TOTALS``, and
   Alembic migration support.
@@ -57,12 +57,11 @@ The package requires SQLAlchemy ``>=2.0.0,<2.1.0``. For optional
     pip install "ch-sqla[pendulum]"
 
 To install the latest unreleased ``main`` branch from GitHub, make sure Git
-is on your PATH so pip can fetch the package and its pinned ``asynch``
-dependency:
+is on your PATH. The ``ch-asyncio`` dependency is still installed from PyPI:
 
 .. code-block:: bash
 
-    pip install "ch-sqla @ git+https://github.com/Leechael/clickhouse-sqlalchemy.git@main"
+    pip install "ch-sqla @ git+https://github.com/Leechael/ch-sqla.git@main"
 
 Migrating from upstream ``clickhouse-sqlalchemy``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
