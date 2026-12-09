@@ -1,4 +1,9 @@
-from sqlalchemy import Column
+from io import StringIO
+
+import pytest
+from alembic.operations import Operations
+from alembic.runtime.migration import MigrationContext
+from sqlalchemy import Column, text
 
 from clickhouse_sqlalchemy import types
 from clickhouse_sqlalchemy.alembic import operations
@@ -37,6 +42,30 @@ def test_attach_materialized_view_renders_clickhouse_columns():
     assert "op.attach_mat_view(" in rendered
     assert "sa.Column('id', clickhouse_sqlalchemy.types.UInt64()" in rendered
     assert_migration_python_compiles(rendered)
+
+
+@pytest.mark.parametrize('operation,verb', [
+    (operations.CreateMatViewOp, 'CREATE'),
+    (operations.AttachMatViewOp, 'ATTACH'),
+])
+def test_materialized_view_ddl_omits_after(operation, verb):
+    output = StringIO()
+    context = MigrationContext.configure(
+        dialect_name='clickhouse',
+        opts={'as_sql': True, 'output_buffer': output}
+    )
+    Operations(context).invoke(operation(
+        'events_mv',
+        'SELECT id, value FROM events',
+        'Memory',
+        Column('id', types.UInt64),
+        Column('value', types.UInt64, clickhouse_after=text('id')),
+    ))
+
+    assert ' '.join(output.getvalue().split()) == (
+        f'{verb} MATERIALIZED VIEW events_mv (id UInt64, value UInt64) '
+        'ENGINE = Memory AS SELECT id, value FROM events;'
+    )
 
 
 def test_materialized_view_storage_table_is_marked_for_exclusion():

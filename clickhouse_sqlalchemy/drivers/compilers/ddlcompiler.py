@@ -23,7 +23,7 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
                 default, literal_binds=True, include_table=False
             )
 
-    def get_column_specification(self, column, **kw):
+    def get_column_specification(self, column, *, include_after=True, **kw):
         colspec = (
             self.preparer.format_column(column)
             + " "
@@ -32,17 +32,17 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
             )
         )
 
-        opts = column.dialect_options['clickhouse']
+        opts = column.dialect_options.get('clickhouse', {})
 
         if column.server_default is not None:
             colspec += " DEFAULT " + self._get_default_string(
                 column.server_default.arg, 'server_default'
             )
-        elif opts['materialized'] is not None:
+        elif opts.get('materialized') is not None:
             colspec += " MATERIALIZED " + self._get_default_string(
                 opts['materialized'], 'clickhouse_materialized'
             )
-        elif opts['alias'] is not None:
+        elif opts.get('alias') is not None:
             colspec += " ALIAS " + self._get_default_string(
                 opts['alias'], 'clickhouse_alias'
             )
@@ -53,32 +53,34 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
             )
             colspec += " COMMENT " + literal
 
-        codec = opts['codec']
+        codec = opts.get('codec')
         if codec is not None:
             if isinstance(codec, (list, tuple)):
                 codec = ', '.join(codec)
             colspec += " CODEC({0})".format(codec)
 
-        if opts['after'] is not None:
+        if include_after and opts.get('after') is not None:
             colspec += " AFTER " + self._get_default_string(
                 opts['after'], 'clickhouse_after'
             )
 
         return colspec
 
-    def visit_create_column(self, create, **kw):
+    def visit_create_column(self, create, first_pk=False, **kw):
         column = create.element
-        nullable = column.nullable
+        if column.system:
+            return None
 
-        # All columns including synthetic PKs must be 'nullable'
-        column.nullable = True
-
-        rv = super(ClickHouseDDLCompiler, self).visit_create_column(
-            create, **kw
+        # Alembic's ADD COLUMN calls get_column_specification directly.
+        text = self.get_column_specification(
+            column, first_pk=first_pk, include_after=False
         )
-        column.nullable = nullable
-
-        return rv
+        const = ' '.join(
+            self.process(constraint) for constraint in column.constraints
+        )
+        if const:
+            text += ' ' + const
+        return text
 
     def visit_primary_key_constraint(self, constraint, **kw):
         # Do not render PKs.
