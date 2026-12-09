@@ -422,6 +422,17 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
 
         return text
 
+    def visit_column(self, column, *, update_assignment=None, **kw):
+        # Mutations require bare target columns, but a nested SELECT has its
+        # own scope and may need qualified column names.
+        if (
+            update_assignment is not None
+            and self.stack[-1]['selectable'] is update_assignment
+            and column.table is update_assignment.table
+        ):
+            kw['include_table'] = False
+        return super().visit_column(column, **kw)
+
     def visit_update(self, update_stmt, **kw):
         if not self.dialect.supports_update:
             raise exc.CompileError(
@@ -450,7 +461,8 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
             update_stmt, update_stmt.table, render_extra_froms, **kw
         )
         crud_params = crud._get_crud_params(
-            self, update_stmt, compile_state, True, **kw
+            self, update_stmt, compile_state, True,
+            update_assignment=update_stmt, **kw
         )
 
         text += table_text
