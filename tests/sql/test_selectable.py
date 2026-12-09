@@ -1,9 +1,97 @@
-from sqlalchemy import Column, and_, func
+from sqlalchemy import Column, and_, column, func, literal_column, table
 from sqlalchemy.exc import CompileError
 from sqlalchemy.sql import expression
 
 from clickhouse_sqlalchemy import types, select, Table, engines
-from tests.testcase import BaseTestCase
+from tests.testcase import BaseTestCase, CompilationTestCase
+
+
+class SamplePlacementTestCase(CompilationTestCase):
+    def test_sample_precedes_join(self):
+        source = table('t1', column('x'))
+        right = table('t2', column('x')).alias('r')
+        for left, name, from_sql in (
+            (source, 't1', 't1'),
+            (source.alias('l'), 'l', 't1 AS l'),
+        ):
+            for make_statement in (select, self.session.query):
+                with self.subTest(left=name, statement=make_statement):
+                    statement = make_statement(left.c.x).join(
+                        right, left.c.x == right.c.x
+                    ).sample(0.25)
+                    self.assertEqual(
+                        self.compile(statement).split(' FROM ', 1)[1],
+                        f'{from_sql} SAMPLE %(param_1)s '
+                        f'INNER JOIN t2 AS r ON {name}.x = r.x'
+                    )
+                    self.assertEqual(self._compile(statement).params,
+                                     {'param_1': 0.25})
+
+    def test_sample_stays_on_leftmost_source_in_chained_joins(self):
+        left = table('t1', column('x')).alias('l')
+        middle = table('t2', column('x'))
+        inner = table('t3', column('x'))
+        right = select(inner.c.x).sample(0.125).subquery('r')
+        joined = left.join(middle, left.c.x == middle.c.x).join(
+            right, left.c.x == right.c.x
+        )
+        statement = select(left.c.x).select_from(joined).sample(0.25)
+        self.assertEqual(
+            self.compile(statement, literal_binds=True),
+            'SELECT l.x FROM t1 AS l SAMPLE 0.25 '
+            'INNER JOIN t2 ON l.x = t2.x '
+            'INNER JOIN (SELECT t3.x AS x FROM t3 SAMPLE 0.125) AS r '
+            'ON l.x = r.x'
+        )
+
+    def test_sample_and_final_on_grouped_table(self):
+        source = table('t1', column('x'))
+        grouped = expression.FromGrouping(source)
+        statement = select(literal_column('t1.x')).select_from(grouped)
+        self.assertEqual(
+            self.compile(statement.final().sample(0.25), literal_binds=True),
+            'SELECT t1.x FROM (t1 FINAL SAMPLE 0.25)'
+        )
+
+    def test_sample_and_final_on_parenthesized_join(self):
+        left = table('t1', column('x')).alias('l')
+        right = table('t2', column('x'))
+        joined = left.join(right, left.c.x == right.c.x).self_group()
+        statement = select(left.c.x).select_from(joined).final().sample(0.25)
+        self.assertEqual(
+            self.compile(statement, literal_binds=True),
+            'SELECT l.x FROM (t1 AS l FINAL SAMPLE 0.25 '
+            'INNER JOIN t2 ON l.x = t2.x)'
+        )
+
+    def test_sample_scope_on_grouped_subquery(self):
+        inner = table('t1', column('x'))
+        subquery = select(inner.c.x).sample(0.125).subquery('s')
+        grouped = expression.FromGrouping(subquery)
+        statement = select(literal_column('s.x')).select_from(grouped)
+        self.assertEqual(
+            self.compile(statement.sample(0.25), literal_binds=True),
+            'SELECT s.x FROM ((SELECT t1.x AS x FROM t1 SAMPLE 0.125) '
+            'AS s SAMPLE 0.25)'
+        )
+
+    def test_sample_offset_follows_final_and_precedes_array_join(self):
+        left = table('t1', column('x')).alias('l')
+        right = table('t2', column('x')).alias('r')
+        statement = select(left.c.x).final().sample(
+            literal_column('0.25 OFFSET 0.125')
+        ).array_join(func.range(left.c.x))
+        for query, join_sql in (
+            (statement, ''),
+            (statement.join(right, left.c.x == right.c.x),
+             ' INNER JOIN t2 AS r ON l.x = r.x'),
+        ):
+            with self.subTest(joined=bool(join_sql)):
+                self.assertEqual(
+                    self.compile(query),
+                    'SELECT l.x FROM t1 AS l FINAL SAMPLE 0.25 OFFSET 0.125'
+                    f'{join_sql} ARRAY JOIN range(l.x)'
+                )
 
 
 class SelectTestCase(BaseTestCase):
