@@ -131,7 +131,7 @@ def test_describe_preserves_non_server_errors(failing_describe, error):
         ('_status_enum__private', '_ch_enum_0', '_status_enum___private',
          '_ch_enum_1', '_status_enum__', '_status_enum__public__',
          '_other_enum__private'),
-        ('_status_enum__private', '_status_enum___private'),
+        ('_status_enum__private', '_status_enum___private', '_status_enum__'),
     ),
 ], ids=['ordinary', 'collisions', 'dunder', 'sunder', 'mangled'])
 def test_reflected_enum_labels(

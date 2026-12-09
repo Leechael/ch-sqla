@@ -229,6 +229,8 @@ class Enum(types.Enum, ClickHouseTypeEngine):
 
     @classmethod
     def _from_reflection(cls, name, options):
+        enum_name = f'{name}_enum'
+        private_prefix = f'_{enum_name}__'
         candidates = (f'_ch_enum_{suffix}' for suffix in count())
         unused_names = (
             candidate for candidate in candidates if candidate not in options
@@ -237,13 +239,13 @@ class Enum(types.Enum, ClickHouseTypeEngine):
         for label, value in options.items():
             member = label
             # Python reserves _sunder_ and __dunder__ names, but not _ or __.
-            if label in ('', 'mro') or re.fullmatch(
+            # Python 3.9 also raises on a bare private prefix.
+            if label in ('', 'mro', private_prefix) or re.fullmatch(
                 r'(_{1,2})[^_](?:.*[^_])?\1', label, re.DOTALL
             ):
                 member = next(unused_names)
             members[member] = value
 
-        enum_name = f'{name}_enum'
         enum_class = enum.Enum(enum_name, members)
         # Private-looking names can become class attributes instead of members.
         kept = enum_class.__members__
