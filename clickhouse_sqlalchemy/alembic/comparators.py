@@ -7,6 +7,11 @@ try:
 except ImportError:
     from alembic.autogenerate.compare.tables import _compare_columns
 from alembic.operations.ops import ModifyTableOps
+from alembic.util import sqla_compat
+try:
+    from alembic.util import DispatchPriority
+except ImportError:
+    DispatchPriority = None
 try:
     from alembic.util.sqla_compat import (
         _reflect_table as _alembic_reflect_table
@@ -22,6 +27,7 @@ except ImportError:
 from sqlalchemy import schema as sa_schema
 from sqlalchemy import text
 
+from clickhouse_sqlalchemy import types
 from clickhouse_sqlalchemy.sql.schema import Table
 from . import operations
 
@@ -65,6 +71,55 @@ def _dispatch_table_comparators(autogen_context, *args):
 # population, so there may be no global default comparators to copy.
 for default_comparator in comparators._registry.get(('schema', 'default'), ()):
     _dispatch_for_clickhouse_schema(default_comparator)
+
+
+def _compare_array_column(
+        autogen_context, alter_column_op, schema, tname, cname, conn_col,
+        metadata_col,
+):
+    if autogen_context.dialect.name != 'clickhouse':
+        return
+
+    conn_type = conn_col.type
+    metadata_type = metadata_col.type
+    if not all(isinstance(t, types.Array) for t in (conn_type, metadata_type)):
+        return
+
+    # An Array is non-nullable as a whole, even when its elements are Nullable.
+    if (alter_column_op.existing_nullable is False
+            and alter_column_op.modify_nullable is True
+            and sqla_compat._nullability_might_be_unset(metadata_col)):
+        alter_column_op.modify_nullable = None
+
+    # Leave disabled or user-supplied type comparison to Alembic.
+    if autogen_context.opts.get('compare_type', True) is not True:
+        return
+
+    # Alembic can ignore a wrapper when the number of type arguments differs.
+    while isinstance(conn_type, types.Array) and isinstance(
+            metadata_type, types.Array
+    ):
+        conn_type = conn_type.item_type_impl
+        metadata_type = metadata_type.item_type_impl
+    if isinstance(conn_type, types.LowCardinality) and isinstance(
+            metadata_type, types.LowCardinality
+    ):
+        conn_type = conn_type.nested_type
+        metadata_type = metadata_type.nested_type
+    if isinstance(conn_type, types.Nullable) != isinstance(
+            metadata_type, types.Nullable
+    ):
+        alter_column_op.modify_type = metadata_col.type
+
+
+# Run after the built-in nullable comparator. Older dispatchers only invoke
+# the default column qualifier, in registration order.
+if DispatchPriority is None:
+    comparators.dispatch_for('column')(_compare_array_column)
+else:
+    comparators.dispatch_for(
+        'column', qualifier='clickhouse', priority=DispatchPriority.LAST
+    )(_compare_array_column)
 
 
 def _reflect_table(inspector, table):
