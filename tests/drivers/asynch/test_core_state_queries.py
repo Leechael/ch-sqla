@@ -1,5 +1,54 @@
 from tests.drivers.asynch._core_query_helpers import *  # noqa: F403
 
+
+def _sync_fixture_times(server_now):
+    current_minute = server_now.replace(second=0, microsecond=0)
+    midnight = current_minute.replace(hour=0, minute=0)
+    if current_minute - timedelta(minutes=5) < midnight:
+        # Keep every row in a single toDate(sync_time) group near midnight.
+        current_minute = midnight - timedelta(minutes=1)
+    return tuple(
+        current_minute - timedelta(minutes=offset)
+        for offset in (5, 4, 3, 2)
+    )
+
+
+@pytest.mark.parametrize(
+    "server_now, expected_first_sync",
+    [
+        pytest.param(
+            datetime(2027, 1, 1, 0, 0), datetime(2026, 12, 31, 23, 54),
+            id="midnight",
+        ),
+        pytest.param(
+            datetime(2027, 1, 1, 0, 2), datetime(2026, 12, 31, 23, 54),
+            id="first-straddling-minute",
+        ),
+        pytest.param(
+            datetime(2027, 1, 1, 0, 4, 59), datetime(2026, 12, 31, 23, 54),
+            id="last-straddling-minute",
+        ),
+        pytest.param(
+            datetime(2027, 1, 1, 0, 5), datetime(2027, 1, 1, 0, 0),
+            id="first-safe-minute",
+        ),
+        pytest.param(
+            datetime(2027, 1, 1, 23, 59, 42), datetime(2027, 1, 1, 23, 54),
+            id="end-of-day",
+        ),
+    ],
+)
+def test_sync_fixture_times_stay_on_one_server_date(
+    server_now, expected_first_sync,
+):
+    times = _sync_fixture_times(server_now)
+    assert times == tuple(
+        expected_first_sync + timedelta(minutes=offset) for offset in range(4)
+    )
+    assert {time.date() for time in times} == {expected_first_sync.date()}
+    assert server_now - timedelta(days=1) <= times[0] <= times[-1] < server_now
+
+
 @pytest.mark.asyncio
 async def test_filter_pagination_gap_and_argmax_queries_return_expected_rows():
     table = _table_name("sync_monitoring")
@@ -8,11 +57,9 @@ async def test_filter_pagination_gap_and_argmax_queries_return_expected_rows():
     try:
         async with engine.begin() as conn:
             now_result = await conn.execute(text("SELECT now()"))
-            current_minute = now_result.scalar_one().replace(second=0, microsecond=0)
-            first_sync = current_minute - timedelta(minutes=5)
-            first_failure = current_minute - timedelta(minutes=4)
-            second_failure = current_minute - timedelta(minutes=3)
-            last_sync = current_minute - timedelta(minutes=2)
+            first_sync, first_failure, second_failure, last_sync = (
+                _sync_fixture_times(now_result.scalar_one())
+            )
 
             await conn.execute(text(f"DROP TABLE IF EXISTS {table}"))
             await conn.execute(
