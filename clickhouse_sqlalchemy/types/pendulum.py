@@ -3,7 +3,7 @@ try:
 except ImportError as e:
     raise ImportError(
         "Pendulum support requires the 'pendulum' package. "
-        "Install it with: pip install clickhouse-sqlalchemy[pendulum]"
+        "Install it with: pip install ch-sqla[pendulum]"
     ) from e
 
 from clickhouse_sqlalchemy.types.common import Date, DateTime, DateTime64
