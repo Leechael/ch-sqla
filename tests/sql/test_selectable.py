@@ -1,8 +1,13 @@
-from sqlalchemy import Column, and_, column, func, literal_column, table
+from datetime import date
+
+from sqlalchemy import (
+    Column, and_, bindparam, column, func, literal_column, table,
+)
 from sqlalchemy.exc import CompileError
 from sqlalchemy.sql import expression
 
-from clickhouse_sqlalchemy import types, select, Table, engines
+from clickhouse_sqlalchemy import types, select, Table, engines, with_fill
+from tests.session import system_native_session
 from tests.testcase import BaseTestCase, CompilationTestCase
 
 
@@ -92,6 +97,122 @@ class SamplePlacementTestCase(CompilationTestCase):
                     'SELECT l.x FROM t1 AS l FINAL SAMPLE 0.25 OFFSET 0.125'
                     f'{join_sql} ARRAY JOIN range(l.x)'
                 )
+
+
+class PrewhereCompilationTestCase(CompilationTestCase):
+    def test_prewhere_accumulates_before_where_after_final(self):
+        source = table('t1', column('x'))
+        base = select(source.c.x).where(
+            source.c.x != bindparam('excluded', value=3)
+        )
+        statement = base.final().prewhere(
+            (source.c.x == 0) | (source.c.x >= bindparam('lower', value=1)),
+            source.c.x < bindparam('upper', value=5),
+        ).prewhere(source.c.x != 2)
+        self.assertEqual(
+            self.compile(statement, literal_binds=True),
+            'SELECT t1.x FROM t1 FINAL '
+            'PREWHERE (t1.x = 0 OR t1.x >= 1) AND t1.x < 5 AND t1.x != 2 '
+            'WHERE t1.x != 3',
+        )
+        self.assertEqual(
+            self.compile(base.prewhere()),
+            'SELECT t1.x FROM t1 WHERE t1.x != %(excluded)s',
+        )
+
+    def test_prewhere_whereclause_is_reusable_as_a_regular_filter(self):
+        source = table('t1', column('x'))
+        base = select(literal_column('1'))
+        prefiltered = base.prewhere((source.c.x == 1) | (source.c.x == 2))
+        for statement, predicate in (
+            (prefiltered, 't1.x = 1 OR t1.x = 2'),
+            (prefiltered.where(source.c.x < 5),
+             '(t1.x = 1 OR t1.x = 2) AND t1.x < 5'),
+        ):
+            with self.subTest(predicate=predicate):
+                clause = statement.whereclause
+                compiled = clause.compile(
+                    compile_kwargs={'literal_binds': True}
+                )
+                self.assertEqual(str(compiled), predicate)
+                self.assertEqual(
+                    self.compile(base.where(clause), literal_binds=True),
+                    'SELECT 1 FROM t1 WHERE ' + predicate,
+                )
+
+    def test_prewhere_infers_from_and_accepts_expanding_bind(self):
+        source = table('t1', column('x'))
+        statement = select(literal_column('1')).prewhere(
+            source.c.x.in_(bindparam('ids', expanding=True))
+        )
+        compiled = self._compile(statement)
+        expanded = compiled.construct_expanded_state({'ids': [1, 2]})
+        self.assertEqual(
+            self.strip_spaces.sub('', expanded.statement),
+            'SELECT 1 FROM t1 PREWHERE t1.x IN (%(ids_1)s, %(ids_2)s)',
+        )
+        self.assertEqual(expanded.parameters, {'ids_1': 1, 'ids_2': 2})
+
+
+class WithFillCompilationTestCase(CompilationTestCase):
+    def test_with_fill_orders_multiple_keys_and_aliases(self):
+        source = table('t1', column('g'), column('x'), column('tie'))
+        bucket = source.c.g.label('group name')
+        point = source.c.x.label('point')
+        statement = select(bucket, point, source.c.tie).order_by(
+            with_fill('group name'),
+            with_fill(point.desc(), from_=8, to=0, step=-2),
+            source.c.tie.asc(),
+        )
+        self.assertEqual(
+            self.compile(statement, literal_binds=True),
+            'SELECT t1.g AS "group name", t1.x AS point, t1.tie FROM t1 '
+            'ORDER BY "group name" WITH FILL, '
+            'point DESC WITH FILL FROM 8 TO 0 STEP -2, t1.tie ASC',
+        )
+
+    def test_with_fill_bound_values(self):
+        source = table('t1', column('x'))
+        key = with_fill(source.c.x, from_=0, to=bindparam('stop', 8), step=2)
+        statement = select(source.c.x).order_by(key).params(stop=10)
+        query = self.session.query(source.c.x).order_by(key)
+        for executable, stop in ((statement, 10), (query, 8)):
+            with self.subTest(executable=type(executable)):
+                compiled = self._compile(executable)
+                self.assertEqual(
+                    str(compiled).split('ORDER BY ', 1)[1],
+                    't1.x WITH FILL '
+                    'FROM %(param_1)s TO %(stop)s STEP %(param_2)s',
+                )
+                self.assertEqual(compiled.params, {
+                    'param_1': 0, 'stop': stop, 'param_2': 2,
+                })
+
+
+def test_with_fill_numeric_on_server():
+    numbers = func.numbers(3).table_valued('number')
+    point = (numbers.c.number * 2).label('point')
+    statement = expression.select(point).order_by(
+        with_fill('point', from_=0, to=bindparam('stop'), step=1),
+    )
+    with system_native_session.bind.connect() as connection:
+        for stop in (6, 7):
+            rows = connection.scalars(statement, {'stop': stop}).all()
+            assert rows == list(range(stop))
+
+
+def test_with_fill_dates_on_server():
+    numbers = func.numbers(3).table_valued('number')
+    start = func.toDate(date(2024, 1, 1))
+    stop = func.toDate(date(2024, 1, 7))
+    day = func.addDays(start, numbers.c.number * 2).label('day')
+    statement = select(day).order_by(
+        with_fill(day, from_=start, to=stop, step=func.toIntervalDay(1)),
+    )
+    with system_native_session.bind.connect() as connection:
+        assert connection.scalars(statement).all() == [
+            date(2024, 1, day_number) for day_number in range(1, 7)
+        ]
 
 
 class SelectTestCase(BaseTestCase):

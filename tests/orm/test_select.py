@@ -1,12 +1,17 @@
 from unittest import TestCase, mock
+from uuid import uuid4
 
 from sqlalchemy import (
-    Column, ForeignKey, MetaData, exc, func, literal, select, tuple_,
+    Column, ForeignKey, MetaData, bindparam, exc, func, literal, select,
+    tuple_,
 )
 from sqlalchemy.orm import aliased, joinedload, registry, relationship
 
-from clickhouse_sqlalchemy import make_session, types, Table, engines
+from clickhouse_sqlalchemy import (
+    Table, engines, make_session, types, with_fill,
+)
 from clickhouse_sqlalchemy import select as clickhouse_select
+from clickhouse_sqlalchemy.drivers.base import clickhouse_dialect
 from clickhouse_sqlalchemy.drivers.native.base import dialect as native_dialect
 from clickhouse_sqlalchemy.ext.clauses import Lambda
 from tests.session import system_native_session
@@ -288,6 +293,68 @@ class SelectTestCase(CompilationTestCase):
                                  {'param_1': 1, 'param_2': 2})
             self.assertEqual(self.compile(stmt), 'SELECT t1.x FROM t1')
 
+    def test_prewhere_with_aliased_orm_entity(self):
+        table = self._make_table()
+        mapper_registry = registry()
+        self.addCleanup(mapper_registry.dispose)
+
+        class Model:
+            pass
+
+        mapper_registry.map_imperatively(Model, table)
+        model = aliased(Model, name='m')
+
+        def add_filters(statement):
+            return statement.prewhere(
+                model.x > bindparam('lower', value=1)
+            ).prewhere(model.x < 10).where(model.x != 5)
+
+        statement = add_filters(clickhouse_select(model))
+        query = add_filters(self.session.query(model))
+        for stmt in (statement, query.statement):
+            with self.subTest(statement_type=type(stmt)):
+                compiled = self.compile(stmt, literal_binds=True)
+                self.assertEqual(
+                    compiled.split(' FROM ', 1)[1],
+                    't1 AS m PREWHERE m.x > 1 AND m.x < 10 WHERE m.x != 5',
+                )
+
+    def test_query_prewhere_whereclause_is_reusable_as_a_regular_filter(self):
+        table = self._make_table()
+        base = self.session.query(table.c.x)
+        query = base.filter(table.c.x < 5).prewhere(table.c.x > 1)
+        clause = query.whereclause
+        self.assertEqual(
+            str(clause.compile(compile_kwargs={'literal_binds': True})),
+            't1.x < 5 AND t1.x > 1',
+        )
+        self.assertEqual(
+            self.compile(base.filter(clause), literal_binds=True),
+            'SELECT t1.x AS t1_x FROM t1 WHERE t1.x < 5 AND t1.x > 1',
+        )
+
+    def test_query_prewhere_rejects_mutations_before_execution(self):
+        table = self._make_table(Column('value', types.Int32))
+        mapper_registry = registry()
+        self.addCleanup(mapper_registry.dispose)
+
+        class Model:
+            pass
+
+        mapper_registry.map_imperatively(Model, table)
+        query = self.session.query(Model).prewhere(Model.x > 1)
+        with mock.patch.object(self.session, 'execute') as execute:
+            execute.side_effect = lambda stmt, *args, **kw: self.compile(stmt)
+            for mutate, args in ((query.update, ({Model.value: 2},)),
+                                 (query.delete, ())):
+                with self.subTest(mutation=mutate.__name__):
+                    with self.assertRaisesRegex(
+                        exc.CompileError,
+                        'PREWHERE is only supported on SELECT'
+                    ):
+                        mutate(*args)
+            execute.assert_not_called()
+
     def test_final_targets_inner_select_for_joined_eager_load(self):
         table = self._make_table()
         child_table = Table(
@@ -425,7 +492,103 @@ class CoreORMModifierCompilationTestCase(TestCase):
         self.assertEqual(sql.count('WITH TOTALS'), 1)
 
 
+class WithFillEagerLoadTestCase(TestCase):
+    def test_limit_keeps_fill_in_inner_order_by(self):
+        mapper_registry = registry()
+        self.addCleanup(mapper_registry.dispose)
+        metadata = mapper_registry.metadata
+        parent = Table(
+            'parent', metadata, Column('id', types.Int32, primary_key=True),
+        )
+        child = Table(
+            'child', metadata, Column('id', types.Int32, primary_key=True),
+            Column('parent_id', types.Int32, ForeignKey(parent.c.id)),
+        )
+
+        class Parent:
+            pass
+
+        class Child:
+            pass
+
+        mapper_registry.map_imperatively(Child, child)
+        mapper_registry.map_imperatively(
+            Parent, parent, properties={'children': relationship(Child)}
+        )
+
+        for key, direction, start, stop, step in (
+            (Parent.id.asc(), 'ASC', 0, 5, 1),
+            (Parent.id.desc(), 'DESC', 5, 0, -1),
+        ):
+            with self.subTest(direction=direction):
+                stmt = clickhouse_select(Parent).options(
+                    joinedload(Parent.children)
+                ).order_by(with_fill(key, from_=start, to=stop, step=step))
+                sql = ' '.join(str(stmt.limit(5).compile(
+                    dialect=clickhouse_dialect,
+                    compile_kwargs={'literal_binds': True},
+                )).split())
+                self.assertIn('FROM (SELECT parent.id AS id FROM parent', sql)
+                self.assertIn(
+                    f'ORDER BY parent.id {direction} WITH FILL '
+                    f'FROM {start} TO {stop} STEP {step} LIMIT 5) AS anon_1',
+                    sql,
+                )
+                self.assertTrue(
+                    sql.endswith(f'ORDER BY anon_1.id {direction}'), sql
+                )
+                self.assertEqual(sql.count('WITH FILL'), 1)
+
+
 class QueryModifierCacheTestCase(TestCase):
+    def test_prewhere_on_merge_tree(self):
+        source = Table(
+            f'test_prewhere_{uuid4().hex}', MetaData(),
+            Column('x', types.UInt64, primary_key=True),
+            Column('value', types.UInt64),
+            engines.ReplacingMergeTree(order_by='x'), schema='default',
+        )
+        mapper_registry = registry()
+        self.addCleanup(mapper_registry.dispose)
+
+        class Model:
+            pass
+
+        mapper_registry.map_imperatively(Model, source)
+        with system_native_session.bind.connect() as connection:
+            source.create(connection)
+            try:
+                connection.execute(source.insert(), [
+                    {'x': x, 'value': x % 2} for x in range(1, 6)
+                ])
+                stmt = clickhouse_select(source.c.x).final().prewhere(
+                    source.c.x >= bindparam('start')
+                ).where(source.c.value == bindparam('value')).order_by(
+                    source.c.x
+                )
+                self.assertEqual(
+                    connection.scalars(stmt, {'start': 2, 'value': 1}).all(),
+                    [3, 5],
+                )
+
+                cache = {}
+                connection.execution_options(compiled_cache=cache)
+                with make_session(connection) as session:
+                    plain = session.query(Model.x).order_by(Model.x)
+                    where = plain.filter(Model.x >= 2, Model.x < 4)
+                    first = plain.prewhere(Model.x >= 2).prewhere(Model.x < 4)
+                    second = plain.prewhere(Model.x >= 3).prewhere(Model.x < 5)
+                    for query, expected in (
+                        (plain, [1, 2, 3, 4, 5]), (where, [2, 3]),
+                        (first, [2, 3]), (second, [3, 4]),
+                    ):
+                        self.assertEqual(
+                            [row[0] for row in query.all()], expected
+                        )
+                    self.assertEqual(len(cache), 3)
+            finally:
+                source.drop(connection)
+
     def test_limit_by_does_not_share_compiled_sql(self):
         numbers = Table(
             'numbers', MetaData(), Column('number', types.UInt64),
