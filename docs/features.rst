@@ -488,6 +488,46 @@ following way:
             )
         )
 
+Writing pandas DataFrames
++++++++++++++++++++++++++
+
+When ``DataFrame.to_sql()`` needs to create a table, pandas builds a
+SQLAlchemy table without a ClickHouse table engine. The dialect raises
+``sqlalchemy.exc.CompileError: No engine for table '<name>'`` before sending
+``CREATE TABLE``. This also happens with ``if_exists='append'`` if the table
+is missing.
+
+.. warning::
+
+    Avoid ``if_exists='replace'`` on an existing ClickHouse table. pandas
+    can drop the table before the attempted recreation fails. A SQLAlchemy
+    transaction does not make this operation atomic: the dialect does not
+    roll back statements that ClickHouse has already executed.
+
+Create the table with ``clickhouse_sqlalchemy.Table`` and an explicit
+ClickHouse table engine before appending. Run this example in a development
+database where ``dataframe_rates`` does not already exist:
+
+.. code-block:: python
+
+    import pandas as pd
+    from sqlalchemy import Column, MetaData, create_engine
+
+    from clickhouse_sqlalchemy import Table, engines, types
+
+    engine = create_engine('clickhouse+native://localhost/default')
+    table = Table(
+        'dataframe_rates',
+        MetaData(),
+        Column('id', types.Int64),
+        Column('value', types.Int64),
+        engines.MergeTree(order_by='id'),
+    )
+    table.create(engine)
+
+    df = pd.DataFrame({'id': [1, 2], 'value': [10, 20]})
+    df.to_sql(table.name, engine, if_exists='append', index=False)
+
 Materialized Views
 ------------------
 
