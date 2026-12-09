@@ -11,13 +11,14 @@ Clickhouse-sqlalchemy supports Python 3.9 and newer.
 Dependencies
 ------------
 
-These distributions will be installed automatically when installing
-clickhouse-sqlalchemy:
+These dependencies are installed automatically:
 
-* `clickhouse-driver`_ ClickHouse Python Driver with native (TCP) interface support.
-* `requests`_ a simple and elegant HTTP library.
-* `asynch`_ An asyncio ClickHouse Python Driver with native (TCP) interface support.
+* `SQLAlchemy`_ 2.0 (versions ``>=2.0.0,<2.1.0``).
+* `clickhouse-driver`_ for native (TCP) connections.
+* `requests`_ for HTTP connections.
+* `asynch`_ for asyncio native (TCP) connections, pinned to a Git revision.
 
+.. _SQLAlchemy: https://pypi.org/project/SQLAlchemy/
 .. _clickhouse-driver: https://pypi.org/project/clickhouse-driver/
 .. _requests: https://pypi.org/project/requests/
 .. _asynch: https://github.com/Leechael/asynch
@@ -28,8 +29,9 @@ also install compression extras as well. See clickhouse-driver `documentation <h
 Installation from GitHub
 ------------------------
 
-This fork is not published to PyPI yet. Install it directly from GitHub:
+Install this fork from its ``main`` branch on GitHub. Git must be available
+on your PATH for pip to fetch the package and its pinned ``asynch`` dependency.
 
-    .. code-block:: bash
+.. code-block:: bash
 
-       pip install "clickhouse-sqlalchemy @ git+https://github.com/Leechael/clickhouse-sqlalchemy.git@master"
+    python -m pip install "clickhouse-sqlalchemy @ git+https://github.com/Leechael/clickhouse-sqlalchemy.git@main"
