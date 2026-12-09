@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.4.0]
+### Changed
+- First release under the `ch-sqla` distribution name on PyPI. The `clickhouse_sqlalchemy` import and SQLAlchemy dialect URLs are unchanged.
+- Install [ch-asyncio](https://github.com/Leechael/ch-asyncio) 0.5.0 or newer from PyPI instead of pinning the async driver to a Git commit. The driver still imports as `asynch`.
+
+### Added
+- Support structured `PREWHERE` predicates, per-key `ORDER BY ... WITH FILL`, and server defaults for replicated MergeTree engines.
+- Add optional Pendulum datetime result types via `ch-sqla[pendulum]`.
+
+### Fixed
+- [asynch] Use the native handshake and Ping for SQLAlchemy pooling, and keep healthy connections reusable after streaming errors.
+- [HTTP] Decode typed array, Bool, timezone-qualified DateTime, and nanosecond DateTime64 results. Reject non-INSERT `executemany` calls rather than routing them through the insert path.
+- [Alembic] Preserve ClickHouse engines in create-table operations and distinguish array nullability from element nullability.
+
 ## [0.3.3rc6] - 2026-11-17
 ### Changed
 - [asynch] Pin the driver dependency to [v0.4.0](https://github.com/Leechael/asynch/releases/tag/v0.4.0), by commit hash.
