@@ -154,6 +154,40 @@ class ResultFormatTestCase(TestCase):
                 self.cursor.execute(query)
                 self.assertEqual(self.cursor.fetchall(), [[42, 'FORMAT TSV']])
 
+    def test_parse_bool_types(self):
+        for true_value, false_value in (('true', 'false'), ('1', '0')):
+            with self.subTest(true_value=true_value), RequestsMock() as mocker:
+                mocker.post(
+                    self.url,
+                    body=(
+                        'b\tn\ts\tu\nBool\tNullable(Bool)\tString\tUInt8\n'
+                        f'{true_value}\t{true_value}\t{true_value}\t1\n'
+                        f'{false_value}\t{false_value}\t{false_value}\t0\n'
+                        f'{false_value}\t\\N\t{false_value}\t0\n'
+                    ),
+                )
+                self.cursor.execute('SELECT b, n, s, u')
+                true_row, false_row, null_row = self.cursor.fetchall()
+                self.assertIs(true_row[0], True)
+                self.assertIs(true_row[1], True)
+                self.assertIs(false_row[0], False)
+                self.assertIs(false_row[1], False)
+                self.assertIs(null_row[0], False)
+                self.assertIsNone(null_row[1])
+                self.assertEqual(true_row[2:], [true_value, 1])
+                self.assertEqual(false_row[2:], [false_value, 0])
+                self.assertIs(type(true_row[3]), int)
+                self.assertIs(type(false_row[3]), int)
+
+    def test_rejects_invalid_bool_values(self):
+        for type_ in ('Bool', 'Nullable(Bool)'):
+            for value in ('2', 'yes', ''):
+                case = self.subTest(type_=type_, value=value)
+                with case, RequestsMock() as mocker:
+                    mocker.post(self.url, body=f'b\n{type_}\n{value}\n')
+                    with self.assertRaisesRegex(ValueError, 'ClickHouse Bool'):
+                        self.cursor.execute('SELECT b')
+
     def test_rejects_headerless_tsv(self):
         for second_row in ('UInt8', '\\N'):
             with self.subTest(second_row=second_row), RequestsMock() as mocker:
