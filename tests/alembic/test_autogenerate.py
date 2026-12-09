@@ -1,3 +1,7 @@
+from io import StringIO
+
+import pytest
+from alembic import op
 from alembic.autogenerate.api import compare_metadata
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
@@ -96,6 +100,44 @@ def test_autogenerate_detects_added_clickhouse_column():
     assert diffs[0][0] == 'add_column'
     assert diffs[0][3].name == 'name'
     assert isinstance(diffs[0][3].type, types.String)
+
+
+def _add_column_sql(column, **kwargs):
+    output = StringIO()
+    context = MigrationContext.configure(
+        dialect_name='clickhouse',
+        opts={'as_sql': True, 'output_buffer': output}
+    )
+    with Operations.context(context):
+        op.add_column('events', column, schema='analytics', **kwargs)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize('cluster,quoted_cluster', [
+    ('cluster1', 'cluster1'),
+    ('eu-west', '"eu-west"'),
+    ('analytics"west', '"analytics""west"'),
+])
+def test_add_column_on_cluster(cluster, quoted_cluster):
+    column = Column(
+        'name', types.String,
+        clickhouse_cluster=cluster, clickhouse_after=text('id')
+    )
+    assert _add_column_sql(column, if_not_exists=True) == (
+        f'ALTER TABLE analytics.events ON CLUSTER {quoted_cluster} '
+        'ADD COLUMN IF NOT EXISTS name String AFTER id;\n\n'
+    )
+
+
+def test_add_column_does_not_infer_cluster_from_table():
+    table = Table(
+        'events', MetaData(), Column('id', types.UInt64),
+        Column('name', types.String, clickhouse_after=text('id')),
+        engines.Memory(), schema='analytics', clickhouse_cluster='cluster1'
+    )
+    assert _add_column_sql(table.c.name) == (
+        'ALTER TABLE analytics.events ADD COLUMN name String AFTER id;\n\n'
+    )
 
 
 def test_autogenerate_detects_type_change_when_compare_type_enabled():
