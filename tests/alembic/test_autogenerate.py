@@ -8,7 +8,8 @@ from alembic.autogenerate.api import compare_metadata
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import (
-    Column, MetaData, column, func, inspect, literal, select, table, text
+    Column, MetaData, column, exc, func, inspect, literal, select, table,
+    text
 )
 from sqlalchemy.sql.ddl import CreateTable
 
@@ -279,6 +280,188 @@ def test_alter_column_enum_and_default_executes():
             select(column('decision')).select_from(table)
             .where(table.c.id == 1)
         ).scalar_one() == 'none'
+
+
+def test_create_table_and_add_column_string_server_default():
+    t = Table(
+        'events', MetaData(),
+        Column('id', types.UInt64),
+        Column('status', types.String, server_default='none'),
+        engines.MergeTree(order_by='id'),
+    )
+    ddl_sql = str(CreateTable(t).compile(native_engine))
+    assert "status String DEFAULT 'none'" in ddl_sql
+    assert _migration_sql(
+        'add_column', 'events',
+        Column('status', types.String, server_default='none')
+    ) == "ALTER TABLE events ADD COLUMN status String DEFAULT 'none';\n\n"
+
+
+def test_alter_column_expression_server_default_executes():
+    _reset_database()
+    events = Table(
+        'events', MetaData(),
+        Column('id', types.UInt64),
+        Column('next_id', types.UInt64),
+        engines.MergeTree(order_by='id'),
+    )
+    assert _migration_sql(
+        'alter_column', 'events', 'next_id',
+        server_default=events.c.id + 1
+    ) == 'ALTER TABLE events MODIFY COLUMN next_id DEFAULT id + 1;\n\n'
+
+    _create(events)
+    with native_engine.begin() as connection:
+        operations = Operations(MigrationContext.configure(connection))
+        operations.alter_column(
+            'events', 'next_id', server_default=events.c.id + 1
+        )
+        connection.execute(events.insert(), [{'id': 41}])
+        assert connection.execute(
+            select(events.c.next_id).where(events.c.id == 41)
+        ).scalar_one() == 42
+
+
+def test_alter_column_narrow_enum_and_remove_default_executes():
+    _reset_database()
+    old_decision = Enum('OldDecision', {'allow': 1, 'deny': 2})
+    modify_sql = str(ddl.AlterTable(
+        table('events'),
+        ddl.ModifyColumn(
+            'decision', type_=types.Enum8(old_decision), server_default=None
+        ),
+    ).compile(native_engine))
+    assert modify_sql == (
+        'ALTER TABLE events MODIFY COLUMN decision REMOVE DEFAULT, '
+        "MODIFY COLUMN decision Enum8('allow' = 1, 'deny' = 2)"
+    )
+    assert _migration_sql(
+        'alter_column', 'events', 'decision',
+        type_=types.Enum8(old_decision), server_default=None
+    ) == (
+        'ALTER TABLE events MODIFY COLUMN decision REMOVE DEFAULT;\n\n'
+        "ALTER TABLE events MODIFY COLUMN decision "
+        "Enum8('allow' = 1, 'deny' = 2);\n\n"
+    )
+
+    events = Table(
+        'events', MetaData(),
+        Column('id', types.UInt64),
+        Column('decision', types.Enum8(AuthzDecision),
+               server_default='none'),
+        Column('note', types.String, server_default='empty'),
+        engines.MergeTree(order_by='id'),
+    )
+    _create(events)
+
+    with native_engine.begin() as connection:
+        operations = Operations(MigrationContext.configure(connection))
+        operations.alter_column(
+            'events', 'decision', type_=types.Enum8(old_decision),
+            server_default=None
+        )
+        operations.alter_column('events', 'note', server_default=None)
+        connection.execute(
+            events.insert(), [{'id': 1, 'decision': 'allow'}]
+        )
+        row = connection.execute(
+            select(events.c.decision, events.c.note)
+            .where(events.c.id == 1)
+        ).one()
+        assert row == (AuthzDecision.allow, '')
+
+
+@pytest.mark.parametrize('kwargs,expected_type', [
+    ({'existing_type': types.String, 'nullable': True}, 'Nullable(String)'),
+    (
+        {'existing_type': types.Nullable(types.String), 'nullable': False},
+        'String'
+    ),
+    (
+        {
+            'existing_type': types.LowCardinality(types.String),
+            'nullable': True
+        },
+        'LowCardinality(Nullable(String))'
+    ),
+    (
+        {'type_': types.LowCardinality(types.String), 'nullable': True},
+        'LowCardinality(Nullable(String))'
+    ),
+    (
+        {
+            'existing_type': types.LowCardinality(
+                types.Nullable(types.String)
+            ),
+            'nullable': False
+        },
+        'LowCardinality(String)'
+    ),
+    ({'type_': types.Array(types.Int64), 'nullable': True}, 'Array(Int64)'),
+])
+def test_alter_column_nullable_compilation(kwargs, expected_type):
+    assert _migration_sql(
+        'alter_column', 'events', 'col', **kwargs
+    ) == f'ALTER TABLE events MODIFY COLUMN col {expected_type};\n\n'
+
+
+@pytest.mark.parametrize('kwargs', [
+    {'nullable': True},
+    {'nullable': False},
+    {'existing_type': types.Array(types.Int64), 'nullable': True},
+])
+def test_alter_column_nullable_errors(kwargs):
+    with pytest.raises(exc.CompileError):
+        _migration_sql('alter_column', 'events', 'col', **kwargs)
+
+
+def test_alter_column_nullable_executes():
+    _reset_database()
+    events = Table(
+        'events', MetaData(),
+        Column('id', types.UInt64),
+        Column('name', types.String),
+        Column('tag', types.LowCardinality(types.String)),
+        engines.MergeTree(order_by='id'),
+    )
+    _create(events)
+
+    with native_engine.begin() as connection:
+        operations = Operations(MigrationContext.configure(connection))
+        operations.alter_column(
+            'events', 'name', existing_type=types.String, nullable=True
+        )
+        operations.alter_column(
+            'events', 'tag',
+            type_=types.LowCardinality(types.String), nullable=True
+        )
+        connection.execute(
+            events.insert(), [{'id': 1, 'name': None, 'tag': None}]
+        )
+        row = connection.execute(
+            select(events.c.name, events.c.tag).where(events.c.id == 1)
+        ).one()
+        assert row == (None, None)
+
+        connection.execute(text('TRUNCATE TABLE events'))
+        operations.alter_column(
+            'events', 'name',
+            existing_type=types.Nullable(types.String), nullable=False,
+            server_default=''
+        )
+        operations.alter_column(
+            'events', 'tag',
+            existing_type=types.LowCardinality(
+                types.Nullable(types.String)
+            ),
+            nullable=False, server_default=''
+        )
+        cols = {
+            c['name']: c['type']
+            for c in inspect(connection).get_columns('events')
+        }
+        assert not isinstance(cols['name'], types.Nullable)
+        assert not isinstance(cols['tag'].nested_type, types.Nullable)
 
 
 def test_drop_table_sync_preserves_if_exists():

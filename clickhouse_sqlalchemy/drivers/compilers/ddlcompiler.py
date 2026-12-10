@@ -7,6 +7,15 @@ from sqlalchemy.types import String
 
 
 class ClickHouseDDLCompiler(compiler.DDLCompiler):
+    def render_default_string(self, default):
+        if isinstance(default, str):
+            return self.sql_compiler.render_literal_value(
+                default, sqltypes.STRINGTYPE
+            )
+        return self.sql_compiler.process(
+            default, literal_binds=True, include_table=False
+        )
+
     def _get_default_string(self, default, name):
         if default == "":
             return "''"
@@ -35,8 +44,14 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
         opts = column.dialect_options.get('clickhouse', {})
 
         if column.server_default is not None:
-            colspec += " DEFAULT " + self._get_default_string(
-                column.server_default.arg, 'server_default'
+            if isinstance(
+                column.server_default, (schema.Computed, schema.Identity)
+            ):
+                raise exc.CompileError(
+                    'Computed and identity columns are not supported'
+                )
+            colspec += " DEFAULT " + self.render_default_string(
+                column.server_default.arg
             )
         elif opts.get('materialized') is not None:
             colspec += " MATERIALIZED " + self._get_default_string(
@@ -114,7 +129,7 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
         default = modify.server_default
         if default is None:
             remove = f'MODIFY COLUMN {name} REMOVE DEFAULT'
-            return remove if modify.type_ is None else f'{clause}, {remove}'
+            return remove if modify.type_ is None else f'{remove}, {clause}'
         if default is not False:
             if isinstance(default, (schema.Computed, schema.Identity)):
                 raise exc.CompileError(

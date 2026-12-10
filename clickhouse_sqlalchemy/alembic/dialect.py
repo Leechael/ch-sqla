@@ -33,6 +33,13 @@ def _version_table_columns(version_table_pk):
     )
 
 
+_NON_NULLABLE_TYPES = (
+    types.Array, types.Map, types.Tuple, types.Nested,
+    types.AggregateFunction, types.SimpleAggregateFunction,
+    types.JSON, types.Nothing, types.Null,
+)
+
+
 class ClickHouseDialectImpl(impl.DefaultImpl):
     __dialect__ = 'clickhouse'
     transactional_ddl = False
@@ -205,21 +212,43 @@ class ClickHouseDialectImpl(impl.DefaultImpl):
             server_default=False, nullable=None, schema=None,
             existing_type=None, **kw
     ):
+        explicit_type = type_ is not None
         if nullable is not None:
-            column_type = type_ if type_ is not None else existing_type
+            column_type = type_ if explicit_type else existing_type
             if column_type is None:
                 raise exc.CompileError(
                     'Changing ClickHouse nullability needs type_ or '
                     'existing_type'
                 )
             type_ = to_instance(column_type)
-            if isinstance(type_, types.Nullable):
+            if isinstance(type_, types.LowCardinality):
+                nested = to_instance(type_.nested_type)
+                if isinstance(nested, types.Nullable):
+                    if not nullable:
+                        type_ = types.LowCardinality(nested.nested_type)
+                elif nullable:
+                    type_ = types.LowCardinality(types.Nullable(nested))
+            elif isinstance(type_, types.Nullable):
                 if not nullable:
                     type_ = type_.nested_type
+            elif isinstance(type_, _NON_NULLABLE_TYPES):
+                if nullable and not explicit_type:
+                    raise exc.CompileError(
+                        f'ClickHouse {type_.__class__.__name__} columns '
+                        'cannot be Nullable'
+                    )
             elif nullable:
                 type_ = types.Nullable(type_)
 
-        if type_ is not None or server_default is not False:
+        if type_ is not None and server_default is None:
+            target = table(table_name, schema=schema)
+            self._exec(AlterTable(
+                target, ModifyColumn(column_name, server_default=None)
+            ))
+            self._exec(AlterTable(
+                target, ModifyColumn(column_name, type_=type_)
+            ))
+        elif type_ is not None or server_default is not False:
             self._exec(AlterTable(
                 table(table_name, schema=schema),
                 ModifyColumn(
