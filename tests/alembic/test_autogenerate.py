@@ -482,6 +482,69 @@ def test_guarded_column_ops_support_on_cluster():
     )
 
 
+def test_create_materialized_view_validation():
+    selectable = select(column('id'))
+    target = table('target')
+    engine = engines.MergeTree(order_by='id')
+
+    with pytest.raises(TypeError, match='Table or table'):
+        ddl.CreateMaterializedView(
+            table('mv'), selectable=selectable, to='target_str'
+        )
+    with pytest.raises(TypeError, match='Table or table'):
+        _migration_sql(
+            'create_materialized_view', 'mv', selectable, to='target_str'
+        )
+    with pytest.raises(TypeError, match='SELECT'):
+        ddl.CreateMaterializedView(
+            table('mv'), selectable='SELECT 1', to=target
+        )
+    with pytest.raises(ValueError, match='exactly one of to or engine'):
+        ddl.CreateMaterializedView(table('mv'), selectable=selectable)
+    with pytest.raises(ValueError, match='exactly one of to or engine'):
+        ddl.CreateMaterializedView(
+            table('mv'), selectable=selectable, to=target, engine=engine
+        )
+    with pytest.raises(ValueError, match='POPULATE is not supported with TO'):
+        ddl.CreateMaterializedView(
+            table('mv'), selectable=selectable, to=target, populate=True
+        )
+
+
+def test_typed_view_operations():
+    from clickhouse_sqlalchemy.alembic.operations import (
+        CreateMaterializedViewOp, CreateViewOp, DropViewOp
+    )
+
+    selectable = select(column('id').label('id'))
+    create_op = CreateViewOp(
+        'events_v', selectable, schema='analytics',
+        if_not_exists=True, on_cluster='eu-west'
+    )
+    rev = create_op.reverse()
+    assert isinstance(rev, DropViewOp)
+    assert rev.name == 'events_v'
+    assert rev.schema == 'analytics'
+    assert rev.on_cluster == 'eu-west'
+
+    output = StringIO()
+    context = MigrationContext.configure(
+        dialect_name='clickhouse',
+        opts={'as_sql': True, 'output_buffer': output}
+    )
+    operations = Operations(context)
+    operations.invoke(create_op)
+    operations.invoke(CreateMaterializedViewOp(
+        'events_mv', selectable, to=table('target', schema='analytics'),
+        schema='analytics', if_not_exists=True, on_cluster='eu-west'
+    ))
+    operations.invoke(rev)
+    sql = output.getvalue()
+    assert 'CREATE VIEW IF NOT EXISTS analytics.events_v' in sql
+    assert 'CREATE MATERIALIZED VIEW IF NOT EXISTS analytics.events_mv' in sql
+    assert 'DROP VIEW analytics.events_v ON CLUSTER "eu-west"' in sql
+
+
 def test_drop_table_sync_preserves_if_exists():
     assert _migration_sql(
         'drop_table', 'events', schema='analytics', if_exists=True,

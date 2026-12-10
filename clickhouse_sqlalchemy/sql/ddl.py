@@ -11,7 +11,7 @@ from sqlalchemy.sql.expression import (
     ClauseElement, ColumnElement, UnaryExpression
 )
 from sqlalchemy.sql.operators import custom_op
-from sqlalchemy.sql.selectable import SelectBase
+from sqlalchemy.sql.selectable import SelectBase, TableClause
 from sqlalchemy.sql.type_api import to_instance
 
 
@@ -195,6 +195,11 @@ class CreateMaterializedView(_CreateDropBase):
         if selectable is not None or to is not None or engine is not None:
             if not isinstance(selectable, SelectBase):
                 raise TypeError('A materialized view requires a SELECT')
+            if to is not None and not isinstance(to, TableClause):
+                raise TypeError(
+                    'Materialized view target must be a Table or table() '
+                    'clause'
+                )
             if (to is None) == (engine is None):
                 raise ValueError('Supply exactly one of to or engine')
             if to is not None and populate:

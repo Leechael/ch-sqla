@@ -71,6 +71,34 @@ def exchange_tables(operations, operation):
     ))
 
 
+@Operations.implementation_for(operations.CreateViewOp)
+def create_view(operations, operation):
+    return operations.execute(ddl.CreateView(
+        table(operation.name, schema=operation.schema), operation.selectable,
+        if_not_exists=operation.if_not_exists,
+        on_cluster=operation.on_cluster
+    ))
+
+
+@Operations.implementation_for(operations.DropViewOp)
+def drop_view(operations, operation):
+    return operations.execute(ddl.DropView(
+        table(operation.name, schema=operation.schema),
+        if_exists=operation.if_exists, on_cluster=operation.on_cluster
+    ))
+
+
+@Operations.implementation_for(operations.CreateMaterializedViewOp)
+def create_materialized_view(operations, operation):
+    return operations.execute(ddl.CreateMaterializedView(
+        table(operation.name, schema=operation.schema),
+        if_not_exists=operation.if_not_exists,
+        selectable=operation.selectable, to=operation.to,
+        engine=operation.engine, on_cluster=operation.on_cluster,
+        populate=operation.populate
+    ))
+
+
 @Operations.implementation_for(operations.CreateMatViewOp)
 def create_mat_view(operations, operation):
     impl = operations.impl
