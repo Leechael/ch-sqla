@@ -1,5 +1,7 @@
 from io import StringIO
 
+import warnings
+
 import pytest
 import sqlalchemy as sa
 from sqlalchemy import Column, MetaData, func, text
@@ -10,6 +12,7 @@ from alembic.runtime.migration import MigrationContext
 
 import clickhouse_sqlalchemy
 from clickhouse_sqlalchemy import Table, engines, types
+from clickhouse_sqlalchemy.sql import ddl
 from clickhouse_sqlalchemy.drivers.base import clickhouse_dialect
 from ._helpers import (
     assert_migration_python_compiles, render_ops, render_table
@@ -223,3 +226,46 @@ def test_create_table_renders_if_not_exists():
 
     assert 'if_not_exists=True' in rendered
     assert_migration_python_compiles(rendered)
+
+
+def test_create_table_renders_inline_skipping_indexes():
+    payload = Column('payload', types.String)
+    t = _table(
+        engines.MergeTree(order_by='id'),
+        payload,
+        ddl.SkippingIndex(
+            'payload_bloom_idx', 'payload', 'bloom_filter', granularity=1
+        ),
+        ddl.SkippingIndex(
+            'id_set_idx', 'id', 'set', type_args=(1000,), granularity=2
+        ),
+        ddl.SkippingIndex(
+            'payload_lower_idx', func.lower(payload), 'ngrambf_v1',
+            type_args=(3, 256, 2, 0), granularity=1
+        ),
+    )
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        rendered = render_table(t)
+
+    assert not caught
+    assert_migration_python_compiles(rendered)
+
+    expected_ddl = str(CreateTable(t).compile(dialect=clickhouse_dialect))
+    output = StringIO()
+    context = MigrationContext.configure(
+        dialect_name='clickhouse',
+        opts={'as_sql': True, 'output_buffer': output}
+    )
+    namespace = {
+        'sa': sa, 'op': Operations(context),
+        'clickhouse_sqlalchemy': clickhouse_sqlalchemy
+    }
+    exec('def upgrade():\n' + rendered, namespace)
+    namespace['upgrade']()
+    rendered_ddl = output.getvalue()
+
+    for line in expected_ddl.splitlines():
+        if line.strip().startswith('INDEX '):
+            assert line.strip().rstrip(',') in rendered_ddl

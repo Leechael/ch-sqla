@@ -545,6 +545,21 @@ def test_typed_view_operations():
     assert 'DROP VIEW analytics.events_v ON CLUSTER "eu-west"' in sql
 
 
+@pytest.mark.parametrize('bad_name', ['', None, 123])
+def test_skipping_index_and_index_ops_validate_names(bad_name):
+    with pytest.raises(ValueError):
+        ddl.SkippingIndex(bad_name, 'id', 'minmax', granularity=1)
+    with pytest.raises(ValueError):
+        ddl.DropIndex(bad_name)
+    with pytest.raises(ValueError):
+        ddl.MaterializeIndex(bad_name)
+
+
+def test_add_index_requires_skipping_index():
+    with pytest.raises(TypeError, match='SkippingIndex'):
+        ddl.AddIndex('not_an_index')
+
+
 def test_drop_table_sync_preserves_if_exists():
     assert _migration_sql(
         'drop_table', 'events', schema='analytics', if_exists=True,

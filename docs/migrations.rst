@@ -214,8 +214,10 @@ parts are separate actions:
     op.alter_clickhouse_table('files', MaterializeIndex('id_set_idx'))
     op.alter_clickhouse_table('files', DropIndex('id_set_idx', if_exists=True))
 
-These actions are for hand-written migrations. The dialect does not reflect
-skipping indexes or autogenerate index changes.
+Inline ``SkippingIndex`` definitions on a ``Table`` are rendered when
+autogenerating ``create_table``. Existing tables do not reflect skipping
+indexes or autogenerate index diffs, so ``AddIndex``, ``MaterializeIndex``, and
+``DropIndex`` are for hand-written migrations.
 
 Views from SQLAlchemy SELECT statements
 ---------------------------------------

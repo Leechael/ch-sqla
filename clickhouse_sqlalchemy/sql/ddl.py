@@ -62,6 +62,8 @@ class SkippingIndex(Constraint):
 
     def __init__(self, name, expression, index_type, *, type_args=(),
                  granularity):
+        if not isinstance(name, str) or not name:
+            raise ValueError('SkippingIndex requires a non-empty name')
         super().__init__(name=name)
         if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', index_type):
             raise ValueError('index_type must be a ClickHouse type name')
@@ -88,6 +90,8 @@ class AddIndex(ClauseElement):
     __visit_name__ = 'clickhouse_add_index'
 
     def __init__(self, index, *, if_not_exists=False):
+        if not isinstance(index, SkippingIndex):
+            raise TypeError('AddIndex requires a SkippingIndex')
         self.index = index
         self.if_not_exists = if_not_exists
 
@@ -96,6 +100,8 @@ class DropIndex(ClauseElement):
     __visit_name__ = 'clickhouse_drop_index'
 
     def __init__(self, name, *, if_exists=False):
+        if not isinstance(name, str) or not name:
+            raise ValueError('Index name must be a non-empty string')
         self.name = name
         self.if_exists = if_exists
 
@@ -104,6 +110,8 @@ class MaterializeIndex(ClauseElement):
     __visit_name__ = 'clickhouse_materialize_index'
 
     def __init__(self, name):
+        if not isinstance(name, str) or not name:
+            raise ValueError('Index name must be a non-empty string')
         self.name = name
 
 

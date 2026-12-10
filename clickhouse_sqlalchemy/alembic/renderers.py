@@ -6,6 +6,7 @@ from sqlalchemy import schema as sa_schema
 
 from clickhouse_sqlalchemy import engines
 from clickhouse_sqlalchemy.engines.replicated import ReplicatedEngineMixin
+from clickhouse_sqlalchemy.sql import ddl
 from . import operations
 
 indent = ' ' * 4
@@ -178,6 +179,30 @@ def _dispatch_create_table_renderer(fn):
     except TypeError:
         renderers._registry[(ops.CreateTableOp, 'default')] = fn
         return fn
+
+
+@render._constraint_renderers.dispatch_for(ddl.SkippingIndex)
+def _render_skipping_index(constraint, autogen_context, namespace_metadata):
+    autogen_context.imports.add('import clickhouse_sqlalchemy')
+    expr = constraint.expression
+    if isinstance(expr, sa_schema.Column) or (
+        type(expr) is elements.ColumnClause
+        and not expr.is_literal
+        and expr.table is None
+    ):
+        expr_str = repr(expr.name)
+    else:
+        expr_str = render._render_potential_expr(
+            expr, autogen_context, is_index=True
+        )
+    args = [repr(constraint.name), expr_str, repr(constraint.index_type)]
+    if constraint.type_args:
+        args.append(f'type_args={constraint.type_args!r}')
+    args.append(f'granularity={constraint.granularity!r}')
+    return (
+        'clickhouse_sqlalchemy.sql.ddl.SkippingIndex('
+        + ', '.join(args) + ')'
+    )
 
 
 @_dispatch_create_table_renderer
