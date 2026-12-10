@@ -42,10 +42,14 @@ def alter_clickhouse_table(operations, operation):
 @Operations.implementation_for(operations.AddColumnIfNotExistsOp)
 def add_column_if_not_exists(operations, operation):
     column = operation.column
+    on_cluster = (
+        operation.on_cluster
+        or column.dialect_options['clickhouse']['cluster']
+    )
     return operations.execute(ddl.AlterTable(
         table(operation.table_name, schema=operation.schema),
         ddl.AddColumn(column, if_not_exists=True),
-        on_cluster=column.dialect_options['clickhouse']['cluster']
+        on_cluster=on_cluster
     ))
 
 
@@ -53,7 +57,8 @@ def add_column_if_not_exists(operations, operation):
 def drop_column_if_exists(operations, operation):
     return operations.execute(ddl.AlterTable(
         table(operation.table_name, schema=operation.schema),
-        ddl.DropColumn(operation.column_name, if_exists=True)
+        ddl.DropColumn(operation.column_name, if_exists=True),
+        on_cluster=operation.on_cluster
     ))
 
 

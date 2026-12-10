@@ -464,6 +464,24 @@ def test_alter_column_nullable_executes():
         assert not isinstance(cols['tag'].nested_type, types.Nullable)
 
 
+def test_guarded_column_ops_support_on_cluster():
+    assert _migration_sql(
+        'add_column_if_not_exists', 'events',
+        Column('status', types.String), schema='analytics',
+        on_cluster='eu-west'
+    ) == (
+        'ALTER TABLE analytics.events ON CLUSTER "eu-west" '
+        'ADD COLUMN IF NOT EXISTS status String;\n\n'
+    )
+    assert _migration_sql(
+        'drop_column_if_exists', 'events', 'status',
+        schema='analytics', on_cluster='eu-west'
+    ) == (
+        'ALTER TABLE analytics.events ON CLUSTER "eu-west" '
+        'DROP COLUMN IF EXISTS status;\n\n'
+    )
+
+
 def test_drop_table_sync_preserves_if_exists():
     assert _migration_sql(
         'drop_table', 'events', schema='analytics', if_exists=True,

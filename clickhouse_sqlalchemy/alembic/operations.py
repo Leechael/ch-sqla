@@ -22,20 +22,34 @@ class AlterClickHouseTableOp(MigrateOperation):
 
 @Operations.register_operation('add_column_if_not_exists')
 class AddColumnIfNotExistsOp(AddColumnOp):
+    def __init__(self, table_name, column, *, schema=None, on_cluster=None,
+                 **kw):
+        super().__init__(table_name, column, schema=schema, **kw)
+        self.on_cluster = on_cluster
+
     @classmethod
     def add_column_if_not_exists(cls, operations, table_name, column, *,
-                                 schema=None):
+                                 schema=None, on_cluster=None):
         """Add a column if absent, including on Alembic 1.15."""
-        return operations.invoke(cls(table_name, column, schema=schema))
+        return operations.invoke(
+            cls(table_name, column, schema=schema, on_cluster=on_cluster)
+        )
 
 
 @Operations.register_operation('drop_column_if_exists')
 class DropColumnIfExistsOp(DropColumnOp):
+    def __init__(self, table_name, column_name, *, schema=None,
+                 on_cluster=None, **kw):
+        super().__init__(table_name, column_name, schema=schema, **kw)
+        self.on_cluster = on_cluster
+
     @classmethod
     def drop_column_if_exists(cls, operations, table_name, column_name, *,
-                              schema=None):
+                              schema=None, on_cluster=None):
         """Drop a column if present (including on Alembic 1.15)."""
-        return operations.invoke(cls(table_name, column_name, schema=schema))
+        return operations.invoke(
+            cls(table_name, column_name, schema=schema, on_cluster=on_cluster)
+        )
 
 
 @Operations.register_operation('exchange_tables')
