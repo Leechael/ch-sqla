@@ -218,7 +218,7 @@ These actions are for hand-written migrations. The dialect does not reflect
 skipping indexes or autogenerate index changes.
 
 Views from SQLAlchemy SELECT statements
---------------------------------------
+---------------------------------------
 
 Use ``op.create_view('billing_records', source_select, if_not_exists=True)``
 for a regular view. Materialized views can write to an existing table or let
