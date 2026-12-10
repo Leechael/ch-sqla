@@ -174,3 +174,8 @@ Use ``op.alter_column('events', 'decision', type_=types.Enum8(Decision),
 server_default='none')`` to change the type and set a default in one
 ``MODIFY COLUMN`` action. Omit ``server_default`` to leave the default
 alone, or pass ``None`` to remove it.
+
+Use ``op.exchange_tables('events', 'staging_events', schema='analytics')``
+for an atomic exchange on a ClickHouse database that supports
+``EXCHANGE TABLES``. To wait for a table and its replica to be dropped,
+use ``op.drop_table('staging_events', if_exists=True, clickhouse_sync=True)``.

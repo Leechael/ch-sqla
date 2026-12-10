@@ -35,6 +35,23 @@ class DropColumnIfExistsOp(DropColumnOp):
         return operations.invoke(cls(table_name, column_name, schema=schema))
 
 
+@Operations.register_operation('exchange_tables')
+class ExchangeTablesOp(MigrateOperation):
+    def __init__(self, left_name, right_name, schema, on_cluster):
+        self.left_name = left_name
+        self.right_name = right_name
+        self.schema = schema
+        self.on_cluster = on_cluster
+
+    @classmethod
+    def exchange_tables(cls, operations, left_name, right_name, *, schema=None,
+                        on_cluster=None):
+        """Atomically exchange two table names in ClickHouse."""
+        return operations.invoke(
+            cls(left_name, right_name, schema, on_cluster)
+        )
+
+
 @Operations.register_operation('create_mat_view')
 class CreateMatViewOp(MigrateOperation):
     def __init__(self, name, selectable, engine, *columns, **kwargs):

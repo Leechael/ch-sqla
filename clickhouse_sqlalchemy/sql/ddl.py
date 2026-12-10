@@ -49,10 +49,22 @@ class ModifyColumn(ClauseElement):
 
 
 class DropTable(DropTableBase):
-    def __init__(self, element, bind=None, if_exists=False):
-        self.on_cluster = element.dialect_options['clickhouse']['cluster']
-        super(DropTable, self).__init__(element,
-                                        if_exists=if_exists)
+    def __init__(self, element, bind=None, if_exists=False, *, sync=None):
+        options = element.dialect_options['clickhouse']
+        self.on_cluster = options['cluster']
+        self.sync = options['sync'] if sync is None else sync
+        super(DropTable, self).__init__(element, if_exists=if_exists)
+
+
+class ExchangeTables(ExecutableDDLElement):
+    """Atomically exchange two table names in ClickHouse."""
+
+    __visit_name__ = 'exchange_tables'
+
+    def __init__(self, left, right, *, on_cluster=None):
+        self.left = left
+        self.right = right
+        self.on_cluster = on_cluster
 
 
 class DropView(DropTableBase):

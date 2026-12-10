@@ -288,6 +288,7 @@ class ClickHouseDialect(default.DefaultDialect):
         (schema.Table, {
             'data': [],
             'cluster': None,
+            'sync': False,
         }),
         (schema.Column, {
             'codec': None,

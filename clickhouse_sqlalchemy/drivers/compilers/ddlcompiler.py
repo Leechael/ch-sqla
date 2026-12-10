@@ -319,7 +319,18 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
                 self.preparer.quote(drop.on_cluster)
             )
 
+        if getattr(drop, 'sync', False):
+            rv += ' SYNC'
+
         return rv
+
+    def visit_exchange_tables(self, exchange, **kw):
+        left = self.preparer.format_table(exchange.left)
+        right = self.preparer.format_table(exchange.right)
+        text = f'EXCHANGE TABLES {left} AND {right}'
+        if exchange.on_cluster:
+            text += ' ON CLUSTER ' + self.preparer.quote(exchange.on_cluster)
+        return text
 
     def visit_view(self, drop):
         text = '\nDROP VIEW '

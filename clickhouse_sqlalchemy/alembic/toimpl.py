@@ -57,6 +57,15 @@ def drop_column_if_exists(operations, operation):
     ))
 
 
+@Operations.implementation_for(operations.ExchangeTablesOp)
+def exchange_tables(operations, operation):
+    return operations.execute(ddl.ExchangeTables(
+        table(operation.left_name, schema=operation.schema),
+        table(operation.right_name, schema=operation.schema),
+        on_cluster=operation.on_cluster
+    ))
+
+
 @Operations.implementation_for(operations.CreateMatViewOp)
 def create_mat_view(operations, operation):
     impl = operations.impl

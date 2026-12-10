@@ -232,12 +232,12 @@ class ClickHouseDialectImpl(impl.DefaultImpl):
             existing_type=existing_type, **kw
         )
 
-    def drop_table(self, table):
+    def drop_table(self, table, **kw):
         table.dispatch.before_drop(
             table, self.connection, checkfirst=False, _ddl_runner=self
         )
 
-        self._exec(DropTable(table))
+        self._exec(DropTable(table, **kw))
 
         table.dispatch.after_drop(
             table, self.connection, checkfirst=False, _ddl_runner=self

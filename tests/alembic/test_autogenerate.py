@@ -1,5 +1,6 @@
 from enum import Enum
 from io import StringIO
+from uuid import uuid4
 
 import pytest
 from alembic import op
@@ -7,12 +8,13 @@ from alembic.autogenerate.api import compare_metadata
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import (
-    Column, MetaData, column, func, inspect, literal, select, text
+    Column, MetaData, column, func, inspect, literal, select, table, text
 )
 from sqlalchemy.sql.ddl import CreateTable
 
 import clickhouse_sqlalchemy
 from clickhouse_sqlalchemy import Table, engines, types
+from clickhouse_sqlalchemy.exceptions import DatabaseException
 from clickhouse_sqlalchemy.sql import ddl
 from tests.config import database
 from tests.session import native_engine, system_native_session
@@ -277,6 +279,78 @@ def test_alter_column_enum_and_default_executes():
             select(column('decision')).select_from(table)
             .where(table.c.id == 1)
         ).scalar_one() == 'none'
+
+
+def test_drop_table_sync_preserves_if_exists():
+    assert _migration_sql(
+        'drop_table', 'events', schema='analytics', if_exists=True,
+        clickhouse_sync=True, clickhouse_cluster='us-west'
+    ) == 'DROP TABLE IF EXISTS analytics.events ON CLUSTER "us-west" SYNC;\n\n'
+
+
+def test_exchange_tables_is_one_statement():
+    assert _migration_sql(
+        'exchange_tables', 'live-events', 'staging-events', schema='analytics',
+        on_cluster='us-west'
+    ) == (
+        'EXCHANGE TABLES analytics."live-events" '
+        'AND analytics."staging-events" ON CLUSTER "us-west";\n\n'
+    )
+
+
+def test_exchange_and_sync_drop_reuses_replicated_keeper_path():
+    _reset_database()
+    keeper = table('zookeeper', column('path'), schema='system')
+    prefix = f'/ch-sqla-tests/{uuid4().hex}'
+
+    with native_engine.begin() as connection:
+        try:
+            connection.execute(
+                select(keeper.c.path).where(keeper.c.path == '/').limit(1)
+            ).first()
+        except DatabaseException as error:
+            if getattr(error.orig, 'code', None) not in (60, 139):
+                raise
+            pytest.skip('ClickHouse Keeper is not configured')
+
+        operations = Operations(MigrationContext.configure(connection))
+
+        def create(name, suffix):
+            return operations.create_table(
+                name, Column('id', types.UInt64),
+                engines.ReplicatedMergeTree(
+                    f'{prefix}/{suffix}', 'local', order_by='id'
+                )
+            )
+
+        def drop(name):
+            operations.drop_table(name, if_exists=True, clickhouse_sync=True)
+
+        def ids(name):
+            target = table(name, column('id', types.UInt64))
+            return connection.execute(select(target.c.id)).scalars().all()
+
+        try:
+            live = create('live_events', 'live')
+            staging = create('staging_events', 'staging')
+            connection.execute(live.insert(), [{'id': 1}])
+            connection.execute(staging.insert(), [{'id': 2}])
+            assert (ids('live_events'), ids('staging_events')) == ([1], [2])
+
+            operations.exchange_tables('live_events', 'staging_events')
+            assert (ids('live_events'), ids('staging_events')) == ([2], [1])
+            operations.exchange_tables('live_events', 'staging_events')
+            assert (ids('live_events'), ids('staging_events')) == ([1], [2])
+
+            drop('staging_events')
+            drop('staging_events')
+            staging = create('staging_events', 'staging')
+            connection.execute(staging.insert(), [{'id': 3}])
+            operations.exchange_tables('live_events', 'staging_events')
+            assert (ids('live_events'), ids('staging_events')) == ([3], [1])
+        finally:
+            drop('live_events')
+            drop('staging_events')
 
 
 def test_autogenerate_detects_type_change_when_compare_type_enabled():
