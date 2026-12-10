@@ -102,14 +102,14 @@ def test_autogenerate_detects_added_clickhouse_column():
     assert isinstance(diffs[0][3].type, types.String)
 
 
-def _add_column_sql(column, **kwargs):
+def _migration_sql(operation, *args, **kwargs):
     output = StringIO()
     context = MigrationContext.configure(
         dialect_name='clickhouse',
         opts={'as_sql': True, 'output_buffer': output}
     )
     with Operations.context(context):
-        op.add_column('events', column, schema='analytics', **kwargs)
+        getattr(op, operation)(*args, **kwargs)
     return output.getvalue()
 
 
@@ -123,7 +123,9 @@ def test_add_column_on_cluster(cluster, quoted_cluster):
         'name', types.String,
         clickhouse_cluster=cluster, clickhouse_after=text('id')
     )
-    assert _add_column_sql(column, if_not_exists=True) == (
+    assert _migration_sql(
+        'add_column_if_not_exists', 'events', column, schema='analytics'
+    ) == (
         f'ALTER TABLE analytics.events ON CLUSTER {quoted_cluster} '
         'ADD COLUMN IF NOT EXISTS name String AFTER id;\n\n'
     )
@@ -135,9 +137,21 @@ def test_add_column_does_not_infer_cluster_from_table():
         Column('name', types.String, clickhouse_after=text('id')),
         engines.Memory(), schema='analytics', clickhouse_cluster='cluster1'
     )
-    assert _add_column_sql(table.c.name) == (
-        'ALTER TABLE analytics.events ADD COLUMN name String AFTER id;\n\n'
-    )
+    assert _migration_sql(
+        'add_column', 'events', table.c.name, schema='analytics'
+    ) == 'ALTER TABLE analytics.events ADD COLUMN name String AFTER id;\n\n'
+
+
+def test_add_column_if_not_exists_without_cluster():
+    assert _migration_sql(
+        'add_column_if_not_exists', 'events', Column('name', types.String)
+    ) == 'ALTER TABLE events ADD COLUMN IF NOT EXISTS name String;\n\n'
+
+
+def test_drop_column_if_exists():
+    assert _migration_sql(
+        'drop_column_if_exists', 'events', 'old-value', schema='analytics'
+    ) == 'ALTER TABLE analytics.events DROP COLUMN IF EXISTS "old-value";\n\n'
 
 
 def test_autogenerate_detects_type_change_when_compare_type_enabled():

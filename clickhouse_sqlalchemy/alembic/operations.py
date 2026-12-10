@@ -1,5 +1,23 @@
 from alembic.operations import Operations, MigrateOperation
-from alembic.operations.ops import ExecuteSQLOp
+from alembic.operations.ops import AddColumnOp, DropColumnOp, ExecuteSQLOp
+
+
+@Operations.register_operation('add_column_if_not_exists')
+class AddColumnIfNotExistsOp(AddColumnOp):
+    @classmethod
+    def add_column_if_not_exists(cls, operations, table_name, column, *,
+                                 schema=None):
+        """Add a column if absent, including on Alembic 1.15."""
+        return operations.invoke(cls(table_name, column, schema=schema))
+
+
+@Operations.register_operation('drop_column_if_exists')
+class DropColumnIfExistsOp(DropColumnOp):
+    @classmethod
+    def drop_column_if_exists(cls, operations, table_name, column_name, *,
+                              schema=None):
+        """Drop a column if present (including on Alembic 1.15)."""
+        return operations.invoke(cls(table_name, column_name, schema=schema))
 
 
 @Operations.register_operation('create_mat_view')

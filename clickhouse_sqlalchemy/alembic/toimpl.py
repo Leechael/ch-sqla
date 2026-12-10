@@ -9,15 +9,43 @@ from . import operations
 @compiles(base.AddColumn, 'clickhouse')
 def visit_add_column(element, compiler, **kw):
     cluster = element.column.dialect_options['clickhouse']['cluster']
-    if not cluster:
-        return base.visit_add_column(element, compiler, **kw)
+    table = base.alter_table(compiler, element.table_name, element.schema)
+    if cluster:
+        table += ' ON CLUSTER ' + compiler.preparer.quote(cluster)
+
+    column = base.add_column(compiler, element.column, **kw)
+    if getattr(element, 'if_not_exists', False):
+        # Alembic 1.15's add_column() compiler helper has no guard argument.
+        column = 'ADD COLUMN IF NOT EXISTS ' + column[len('ADD COLUMN '):]
+    return f'{table} {column}'
+
+
+@compiles(base.DropColumn, 'clickhouse')
+def visit_drop_column(element, compiler, **kw):
+    if not getattr(element, 'if_exists', False):
+        return base.visit_drop_column(element, compiler, **kw)
 
     table = base.alter_table(compiler, element.table_name, element.schema)
-    column = base.add_column(
-        compiler, element.column,
-        if_not_exists=getattr(element, 'if_not_exists', None), **kw
+    column = base.format_column_name(compiler, element.column.name)
+    return f'{table} DROP COLUMN IF EXISTS {column}'
+
+
+@Operations.implementation_for(operations.AddColumnIfNotExistsOp)
+def add_column_if_not_exists(operations, operation):
+    ddl = base.AddColumn(
+        operation.table_name, operation.column, schema=operation.schema
     )
-    return f'{table} ON CLUSTER {compiler.preparer.quote(cluster)} {column}'
+    ddl.if_not_exists = True
+    return operations.execute(ddl)
+
+
+@Operations.implementation_for(operations.DropColumnIfExistsOp)
+def drop_column_if_exists(operations, operation):
+    ddl = base.DropColumn(
+        operation.table_name, operation.to_column(), schema=operation.schema
+    )
+    ddl.if_exists = True
+    return operations.execute(ddl)
 
 
 @Operations.implementation_for(operations.CreateMatViewOp)

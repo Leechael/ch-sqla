@@ -1,6 +1,5 @@
 import logging
 
-from alembic import __version__ as alembic_version
 from alembic.autogenerate import comparators
 try:
     from alembic.autogenerate.compare import _compare_columns
@@ -12,18 +11,6 @@ try:
     from alembic.util import DispatchPriority
 except ImportError:
     DispatchPriority = None
-try:
-    from alembic.util.sqla_compat import (
-        _reflect_table as _alembic_reflect_table
-    )
-except ImportError:
-    try:
-        from alembic.autogenerate.compare import _InspectorConv
-    except ImportError:
-        from alembic.autogenerate.compare.util import _InspectorConv
-
-    def _alembic_reflect_table(inspector, table):
-        return _InspectorConv(inspector).reflect_table(table)
 from sqlalchemy import schema as sa_schema
 from sqlalchemy import text
 
@@ -32,10 +19,6 @@ from clickhouse_sqlalchemy.sql.schema import Table
 from . import operations
 
 logger = logging.getLogger(__name__)
-
-alembic_version = tuple(
-    (int(x) if x.isdigit() else x) for x in alembic_version.split('.')
-)
 
 
 def _extract_to_table_name(create_table_query):
@@ -120,13 +103,6 @@ else:
     comparators.dispatch_for(
         'column', qualifier='clickhouse', priority=DispatchPriority.LAST
     )(_compare_array_column)
-
-
-def _reflect_table(inspector, table):
-    if alembic_version >= (1, 11, 0):
-        return _alembic_reflect_table(inspector, table)
-    else:
-        return _alembic_reflect_table(inspector, table, None)
 
 
 @_dispatch_for_clickhouse_schema
@@ -215,7 +191,7 @@ def compare_mat_view(autogen_context, upgrade_ops, schemas):
             )
         else:
             table = Table(name, existing_metadata)
-            _reflect_table(inspector, table)
+            inspector.reflect_table(table, include_columns=None)
 
             drop = operations.DropMatViewOp(
                 name, params.as_select, params.engine_full, *table.columns
@@ -232,7 +208,7 @@ def compare_mat_view(autogen_context, upgrade_ops, schemas):
             inner_name = '.inner.' + name
 
         conn_table = Table(inner_name, existing_metadata)
-        _reflect_table(inspector, conn_table)
+        inspector.reflect_table(conn_table, include_columns=None)
 
         if not autogen_context.run_object_filters(
             view, name, 'mat_view', False, conn_table
