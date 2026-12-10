@@ -179,3 +179,29 @@ Use ``op.exchange_tables('events', 'staging_events', schema='analytics')``
 for an atomic exchange on a ClickHouse database that supports
 ``EXCHANGE TABLES``. To wait for a table and its replica to be dropped,
 use ``op.drop_table('staging_events', if_exists=True, clickhouse_sync=True)``.
+
+Views from SQLAlchemy SELECT statements
+--------------------------------------
+
+Use ``op.create_view('billing_records', source_select, if_not_exists=True)``
+for a regular view. Materialized views can write to an existing table or let
+ClickHouse infer their storage columns from the SELECT:
+
+.. code-block:: python
+
+    # An existing SQLAlchemy Table (its schema is preserved).
+    op.create_materialized_view('billing_mv', source_select, to=target_table)
+
+    op.create_materialized_view(
+        'billing_hourly_summary', hourly_select,
+        engine=engines.ReplicatedSummingMergeTree(
+            partition_by=sa.func.toYYYYMM(sa.column('hour')),
+            order_by=('instance_id', 'hour'),
+        ),
+    )
+
+Use ``op.drop_view('billing_mv', if_exists=True)`` for the regular or
+``TO`` form. To synchronously drop the materialized view and its own storage,
+use ``op.drop_table('billing_hourly_summary', if_exists=True,
+clickhouse_sync=True)``. The ``TO`` form does not backfill earlier inserts;
+backfill the target separately before creating the view.

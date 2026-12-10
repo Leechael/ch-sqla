@@ -263,7 +263,34 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
             text += ' COMMENT ' + literal
         return text
 
-    def visit_create_materialized_view(self, create):
+    def _create_view_prefix(self, create, kind):
+        guard = 'IF NOT EXISTS ' if create.if_not_exists else ''
+        name = self.preparer.format_table(create.element)
+        text = f'CREATE {kind} {guard}{name}'
+        if create.on_cluster:
+            text += ' ON CLUSTER ' + self.preparer.quote(create.on_cluster)
+        return text
+
+    def visit_create_view(self, create, **kw):
+        return self._create_view_prefix(create, 'VIEW') + (
+            ' AS ' + self.sql_compiler.process(
+                create.selectable, literal_binds=True
+            )
+        )
+
+    def visit_create_materialized_view(self, create, **kw):
+        if create.selectable is not None:
+            text = self._create_view_prefix(create, 'MATERIALIZED VIEW')
+            if create.to is not None:
+                text += ' TO ' + self.preparer.format_table(create.to)
+            else:
+                text += self.post_create_table(create.storage).rstrip()
+            if create.populate:
+                text += ' POPULATE'
+            return text + ' AS ' + self.sql_compiler.process(
+                create.selectable, literal_binds=True
+            )
+
         mv = create.element
         text = '\nCREATE MATERIALIZED VIEW '
 
@@ -276,7 +303,7 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
             text += ' ON CLUSTER ' + self.preparer.quote(mv.cluster)
 
         if mv.to:
-            text += ' TO ' + self.preparer.quote(mv.inner_table.name)
+            text += ' TO ' + self.preparer.format_table(mv.inner_table)
 
         else:
             text += ' ('
@@ -332,7 +359,7 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
             text += ' ON CLUSTER ' + self.preparer.quote(exchange.on_cluster)
         return text
 
-    def visit_view(self, drop):
+    def visit_drop_view(self, drop, **kw):
         text = '\nDROP VIEW '
 
         if getattr(drop, "if_exists", False):

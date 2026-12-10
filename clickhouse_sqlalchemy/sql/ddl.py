@@ -1,3 +1,4 @@
+from sqlalchemy import Column, MetaData, Table
 from sqlalchemy.sql.ddl import (
     SchemaDropper as SchemaDropperBase, DropTable as DropTableBase,
     SchemaGenerator as SchemaGeneratorBase, _CreateDropBase,
@@ -5,6 +6,7 @@ from sqlalchemy.sql.ddl import (
 )
 from sqlalchemy.sql.expression import ClauseElement, UnaryExpression
 from sqlalchemy.sql.operators import custom_op
+from sqlalchemy.sql.selectable import SelectBase
 from sqlalchemy.sql.type_api import to_instance
 
 
@@ -68,9 +70,30 @@ class ExchangeTables(ExecutableDDLElement):
 
 
 class DropView(DropTableBase):
-    def __init__(self, element, bind=None, if_exists=False):
-        self.on_cluster = element.cluster
+    __visit_name__ = 'drop_view'
+
+    def __init__(self, element, bind=None, if_exists=False, *,
+                 on_cluster=None):
+        self.on_cluster = (
+            getattr(element, 'cluster', None)
+            if on_cluster is None else on_cluster
+        )
         super(DropView, self).__init__(element, if_exists=if_exists)
+
+
+class CreateView(_CreateDropBase):
+    """Create a regular ClickHouse view from a SQLAlchemy SELECT."""
+
+    __visit_name__ = 'create_view'
+
+    def __init__(self, element, selectable, *, if_not_exists=False,
+                 on_cluster=None):
+        if not isinstance(selectable, SelectBase):
+            raise TypeError('A view requires a SQLAlchemy SELECT')
+        self.selectable = selectable
+        self.if_not_exists = if_not_exists
+        self.on_cluster = on_cluster
+        super().__init__(element)
 
 
 class SchemaDropper(SchemaDropperBase):
@@ -104,8 +127,29 @@ class CreateMaterializedView(_CreateDropBase):
 
     __visit_name__ = "create_materialized_view"
 
-    def __init__(self, element, if_not_exists=False):
+    def __init__(self, element, if_not_exists=False, *, selectable=None,
+                 to=None, engine=None, on_cluster=None, populate=False):
         self.if_not_exists = if_not_exists
+        self.selectable = selectable
+        self.to = to
+        self.on_cluster = on_cluster
+        self.populate = populate
+        self.storage = None
+        if selectable is not None or to is not None or engine is not None:
+            if not isinstance(selectable, SelectBase):
+                raise TypeError('A materialized view requires a SELECT')
+            if (to is None) == (engine is None):
+                raise ValueError('Supply exactly one of to or engine')
+            if to is not None and populate:
+                raise ValueError('POPULATE is not supported with TO')
+            if engine is not None:
+                # Resolve engine keys against the names produced by SELECT.
+                self.storage = Table(
+                    element.name, MetaData(),
+                    *(Column(name, expr.type)
+                      for name, expr in selectable.selected_columns.items()),
+                    engine
+                )
         super(CreateMaterializedView, self).__init__(element)
 
 

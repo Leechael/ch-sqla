@@ -1,5 +1,8 @@
 from alembic.operations import Operations, MigrateOperation
 from alembic.operations.ops import AddColumnOp, DropColumnOp, ExecuteSQLOp
+from sqlalchemy import table
+
+from clickhouse_sqlalchemy.sql import ddl
 
 
 @Operations.register_operation('alter_clickhouse_table')
@@ -50,6 +53,40 @@ class ExchangeTablesOp(MigrateOperation):
         return operations.invoke(
             cls(left_name, right_name, schema, on_cluster)
         )
+
+
+@Operations.register_operation('create_view')
+@Operations.register_operation('drop_view')
+@Operations.register_operation('create_materialized_view')
+class ViewOperations(MigrateOperation):
+    @classmethod
+    def create_view(cls, operations, name, selectable, *, schema=None,
+                    if_not_exists=False, on_cluster=None):
+        """Create a ClickHouse view from a SQLAlchemy SELECT."""
+        return operations.execute(ddl.CreateView(
+            table(name, schema=schema), selectable,
+            if_not_exists=if_not_exists, on_cluster=on_cluster
+        ))
+
+    @classmethod
+    def drop_view(cls, operations, name, *, schema=None, if_exists=False,
+                  on_cluster=None):
+        """Drop a regular view or a materialized view with a TO target."""
+        return operations.execute(ddl.DropView(
+            table(name, schema=schema), if_exists=if_exists,
+            on_cluster=on_cluster
+        ))
+
+    @classmethod
+    def create_materialized_view(cls, operations, name, selectable, *, to=None,
+                                 engine=None, schema=None, if_not_exists=False,
+                                 on_cluster=None, populate=False):
+        """Create a materialized view from a SELECT with inferred columns."""
+        return operations.execute(ddl.CreateMaterializedView(
+            table(name, schema=schema), if_not_exists=if_not_exists,
+            selectable=selectable, to=to, engine=engine, on_cluster=on_cluster,
+            populate=populate
+        ))
 
 
 @Operations.register_operation('create_mat_view')

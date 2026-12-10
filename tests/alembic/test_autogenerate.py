@@ -298,21 +298,24 @@ def test_exchange_tables_is_one_statement():
     )
 
 
+def _require_keeper(connection):
+    keeper = table('zookeeper', column('path'), schema='system')
+    try:
+        connection.execute(
+            select(keeper.c.path).where(keeper.c.path == '/').limit(1)
+        ).first()
+    except DatabaseException as error:
+        if getattr(error.orig, 'code', None) not in (60, 139):
+            raise
+        pytest.skip('ClickHouse Keeper is not configured')
+
+
 def test_exchange_and_sync_drop_reuses_replicated_keeper_path():
     _reset_database()
-    keeper = table('zookeeper', column('path'), schema='system')
     prefix = f'/ch-sqla-tests/{uuid4().hex}'
 
     with native_engine.begin() as connection:
-        try:
-            connection.execute(
-                select(keeper.c.path).where(keeper.c.path == '/').limit(1)
-            ).first()
-        except DatabaseException as error:
-            if getattr(error.orig, 'code', None) not in (60, 139):
-                raise
-            pytest.skip('ClickHouse Keeper is not configured')
-
+        _require_keeper(connection)
         operations = Operations(MigrationContext.configure(connection))
 
         def create(name, suffix):
@@ -351,6 +354,131 @@ def test_exchange_and_sync_drop_reuses_replicated_keeper_path():
         finally:
             drop('live_events')
             drop('staging_events')
+
+
+def test_create_and_drop_view_compile():
+    source = table('events', column('id'), schema='analytics')
+    assert _migration_sql(
+        'create_view', 'billing-records', select(source.c.id),
+        schema='analytics', if_not_exists=True, on_cluster='us-west'
+    ) == (
+        'CREATE VIEW IF NOT EXISTS analytics."billing-records" '
+        'ON CLUSTER "us-west" AS SELECT analytics.events.id \n'
+        'FROM analytics.events;\n\n'
+    )
+    assert _migration_sql(
+        'drop_view', 'billing-records', schema='analytics', if_exists=True
+    ) == 'DROP VIEW IF EXISTS analytics."billing-records";\n\n'
+
+
+def test_create_materialized_view_with_inferred_columns_compiles():
+    source = table('billing_records', column('instance_id'), column('hour'))
+    selectable = select(source.c.instance_id, source.c.hour)
+    assert ' '.join(_migration_sql(
+        'create_materialized_view', 'billing_hourly_summary', selectable,
+        engine=engines.ReplicatedSummingMergeTree(
+            partition_by=func.toYYYYMM(column('hour')),
+            order_by=('instance_id', 'hour')
+        ), if_not_exists=True
+    ).split()) == (
+        'CREATE MATERIALIZED VIEW IF NOT EXISTS billing_hourly_summary '
+        'ENGINE = ReplicatedSummingMergeTree() PARTITION BY toYYYYMM(hour) '
+        'ORDER BY (instance_id, hour) AS SELECT billing_records.instance_id, '
+        'billing_records.hour FROM billing_records;'
+    )
+
+
+def test_create_materialized_view_qualified_target_compiles():
+    source = table('events', column('id'))
+    target = table('event-log', schema='archive')
+    assert ' '.join(_migration_sql(
+        'create_materialized_view', 'events-mv', select(source.c.id),
+        to=target, schema='analytics', if_not_exists=True
+    ).split()) == (
+        'CREATE MATERIALIZED VIEW IF NOT EXISTS analytics."events-mv" '
+        'TO archive."event-log" AS SELECT events.id FROM events;'
+    )
+
+
+def test_materialized_view_backfill_is_not_repeated():
+    _reset_database()
+    source = Table(
+        'events', MetaData(), Column('id', types.UInt64),
+        engines.MergeTree(order_by='id')
+    )
+    target = Table(
+        'event_log', MetaData(), Column('id', types.UInt64),
+        engines.MergeTree(order_by='id'), schema=database
+    )
+    _create(source)
+    _create(target)
+    selectable = select(source.c.id).where(source.c.id > 0)
+
+    with native_engine.begin() as connection:
+        operations = Operations(MigrationContext.configure(connection))
+        connection.execute(source.insert(), [{'id': 0}, {'id': 1}])
+        operations.create_view('positive_events', selectable)
+        view = table('positive_events', column('id'))
+        assert connection.execute(select(view.c.id)).scalars().all() == [1]
+        connection.execute(target.insert().from_select(['id'], selectable))
+
+        for _ in range(2):
+            operations.create_materialized_view(
+                'events_mv', selectable, to=target, if_not_exists=True
+            )
+        connection.execute(source.insert(), [{'id': 2}])
+        assert connection.execute(
+            select(target.c.id).order_by(target.c.id)
+        ).scalars().all() == [1, 2]
+
+        for _ in range(2):
+            operations.drop_view('events_mv', if_exists=True)
+            operations.drop_view('positive_events', if_exists=True)
+        connection.execute(source.insert(), [{'id': 3}])
+        assert connection.execute(
+            select(target.c.id).order_by(target.c.id)
+        ).scalars().all() == [1, 2]
+
+
+def test_replicated_materialized_view_infers_columns_and_drops_synchronously():
+    _reset_database()
+    source = Table(
+        'billing_records', MetaData(), Column('instance_id', types.UInt64),
+        Column('hour', types.DateTime, server_default=func.now()),
+        Column('total', types.UInt64),
+        engines.MergeTree(order_by='instance_id')
+    )
+    _create(source)
+    view = table('billing_hourly_summary', column('instance_id'),
+                 column('hour'), column('total'))
+    selectable = select(
+        source.c.instance_id, source.c.hour,
+        func.sum(source.c.total).label('total')
+    ).group_by(source.c.instance_id, source.c.hour)
+
+    with native_engine.begin() as connection:
+        _require_keeper(connection)
+        operations = Operations(MigrationContext.configure(connection))
+        try:
+            operations.create_materialized_view(
+                view.name, selectable,
+                engine=engines.ReplicatedSummingMergeTree(
+                    partition_by=func.toYYYYMM(view.c.hour),
+                    order_by=('instance_id', 'hour')
+                )
+            )
+            connection.execute(source.insert(), [
+                {'instance_id': 1, 'total': 3}, {'instance_id': 1, 'total': 4}
+            ])
+            assert connection.execute(
+                select(view.c.instance_id, view.c.total)
+            ).one() == (1, 7)
+        finally:
+            operations.drop_table(
+                view.name, if_exists=True, clickhouse_sync=True
+            )
+        operations.drop_table(view.name, if_exists=True, clickhouse_sync=True)
+        assert view.name not in inspect(connection).get_view_names()
 
 
 def test_autogenerate_detects_type_change_when_compare_type_enabled():
