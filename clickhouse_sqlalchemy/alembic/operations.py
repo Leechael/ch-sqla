@@ -2,6 +2,21 @@ from alembic.operations import Operations, MigrateOperation
 from alembic.operations.ops import AddColumnOp, DropColumnOp, ExecuteSQLOp
 
 
+@Operations.register_operation('alter_clickhouse_table')
+class AlterClickHouseTableOp(MigrateOperation):
+    def __init__(self, table_name, actions, schema, on_cluster):
+        self.table_name = table_name
+        self.actions = actions
+        self.schema = schema
+        self.on_cluster = on_cluster
+
+    @classmethod
+    def alter_clickhouse_table(cls, operations, table_name, *actions,
+                               schema=None, on_cluster=None):
+        """Apply ordered ClickHouse actions in one ALTER TABLE statement."""
+        return operations.invoke(cls(table_name, actions, schema, on_cluster))
+
+
 @Operations.register_operation('add_column_if_not_exists')
 class AddColumnIfNotExistsOp(AddColumnOp):
     @classmethod

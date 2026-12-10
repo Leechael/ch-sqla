@@ -1,4 +1,6 @@
-from sqlalchemy import func, Column, MetaData, Table, types as sqltypes
+from sqlalchemy import (
+    func, table, Column, MetaData, Table, types as sqltypes, exc
+)
 from sqlalchemy.sql.type_api import to_instance
 
 try:
@@ -10,7 +12,7 @@ except ImportError:
     raise RuntimeError('alembic must be installed')
 
 from clickhouse_sqlalchemy import types, engines
-from clickhouse_sqlalchemy.sql.ddl import DropTable
+from clickhouse_sqlalchemy.sql.ddl import AlterTable, DropTable, ModifyColumn
 from .comparators import compare_mat_view
 from .renderers import (
     render_attach_mat_view, render_detach_mat_view,
@@ -197,6 +199,38 @@ class ClickHouseDialectImpl(impl.DefaultImpl):
         if nested:
             args.append(nested)
         return '{}{}({})'.format(self.type_prefix, name, ', '.join(args))
+
+    def alter_column(
+            self, table_name, column_name, *, type_=None,
+            server_default=False, nullable=None, schema=None,
+            existing_type=None, **kw
+    ):
+        if nullable is not None:
+            column_type = type_ if type_ is not None else existing_type
+            if column_type is None:
+                raise exc.CompileError(
+                    'Changing ClickHouse nullability needs type_ or '
+                    'existing_type'
+                )
+            type_ = to_instance(column_type)
+            if isinstance(type_, types.Nullable):
+                if not nullable:
+                    type_ = type_.nested_type
+            elif nullable:
+                type_ = types.Nullable(type_)
+
+        if type_ is not None or server_default is not False:
+            self._exec(AlterTable(
+                table(table_name, schema=schema),
+                ModifyColumn(
+                    column_name, type_=type_, server_default=server_default
+                )
+            ))
+
+        super().alter_column(
+            table_name, column_name, schema=schema,
+            existing_type=existing_type, **kw
+        )
 
     def drop_table(self, table):
         table.dispatch.before_drop(

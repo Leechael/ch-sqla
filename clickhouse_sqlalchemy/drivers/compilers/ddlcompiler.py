@@ -1,4 +1,4 @@
-from sqlalchemy import util as sa_util, types as sqltypes, exc
+from sqlalchemy import util as sa_util, types as sqltypes, exc, schema
 from sqlalchemy.sql import compiler, ClauseElement, expression
 from sqlalchemy.sql.ddl import CreateColumn
 from sqlalchemy.sql.elements import TextClause
@@ -55,9 +55,13 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
 
         codec = opts.get('codec')
         if codec is not None:
-            if isinstance(codec, (list, tuple)):
-                codec = ', '.join(codec)
-            colspec += " CODEC({0})".format(codec)
+            codecs = codec if isinstance(codec, (list, tuple)) else (codec,)
+            colspec += ' CODEC(' + ', '.join(
+                self.sql_compiler.process(item, literal_binds=True,
+                                          include_table=False)
+                if isinstance(item, ClauseElement) else item
+                for item in codecs
+            ) + ')'
 
         if include_after and opts.get('after') is not None:
             colspec += " AFTER " + self._get_default_string(
@@ -81,6 +85,46 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
         if const:
             text += ' ' + const
         return text
+
+    def visit_clickhouse_alter_table(self, alter, **kw):
+        table = self.preparer.format_table(alter.table)
+        if alter.on_cluster:
+            table += ' ON CLUSTER ' + self.preparer.quote(alter.on_cluster)
+        actions = ', '.join(self.process(action) for action in alter.actions)
+        return f'ALTER TABLE {table} {actions}'
+
+    def visit_clickhouse_add_column(self, add, **kw):
+        column = add.column
+        spec = self.get_column_specification(column)
+        constraints = ' '.join(self.process(c) for c in column.constraints)
+        if constraints:
+            spec += ' ' + constraints
+        guard = 'IF NOT EXISTS ' if add.if_not_exists else ''
+        return f'ADD COLUMN {guard}{spec}'
+
+    def visit_clickhouse_drop_column(self, drop, **kw):
+        guard = 'IF EXISTS ' if drop.if_exists else ''
+        return f'DROP COLUMN {guard}{self.preparer.quote(drop.name)}'
+
+    def visit_clickhouse_modify_column(self, modify, **kw):
+        name = self.preparer.quote(modify.name)
+        clause = f'MODIFY COLUMN {name}'
+        if modify.type_ is not None:
+            clause += ' ' + self.dialect.type_compiler.process(modify.type_)
+        default = modify.server_default
+        if default is None:
+            remove = f'MODIFY COLUMN {name} REMOVE DEFAULT'
+            return remove if modify.type_ is None else f'{clause}, {remove}'
+        if default is not False:
+            if isinstance(default, (schema.Computed, schema.Identity)):
+                raise exc.CompileError(
+                    'Computed and identity columns are not supported by '
+                    'MODIFY COLUMN'
+                )
+            if isinstance(default, schema.DefaultClause):
+                default = default.arg
+            clause += ' DEFAULT ' + self.render_default_string(default)
+        return clause
 
     def visit_primary_key_constraint(self, constraint, **kw):
         # Do not render PKs.

@@ -1,3 +1,4 @@
+from enum import Enum
 from io import StringIO
 
 import pytest
@@ -5,11 +6,14 @@ from alembic import op
 from alembic.autogenerate.api import compare_metadata
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import Column, MetaData, inspect, text
+from sqlalchemy import (
+    Column, MetaData, column, func, inspect, literal, select, text
+)
 from sqlalchemy.sql.ddl import CreateTable
 
 import clickhouse_sqlalchemy
 from clickhouse_sqlalchemy import Table, engines, types
+from clickhouse_sqlalchemy.sql import ddl
 from tests.config import database
 from tests.session import native_engine, system_native_session
 from tests.testcase import quote_identifier
@@ -152,6 +156,127 @@ def test_drop_column_if_exists():
     assert _migration_sql(
         'drop_column_if_exists', 'events', 'old-value', schema='analytics'
     ) == 'ALTER TABLE analytics.events DROP COLUMN IF EXISTS "old-value";\n\n'
+
+
+def test_alter_table_adds_guarded_columns_in_one_statement():
+    assert _migration_sql(
+        'alter_clickhouse_table', 'events',
+        ddl.AddColumn(Column('status', types.String, server_default=''),
+                      if_not_exists=True),
+        ddl.AddColumn(Column('payload', types.String,
+                             clickhouse_codec=func.ZSTD(3),
+                             clickhouse_after=column('status')),
+                      if_not_exists=True),
+        schema='analytics', on_cluster='eu-west'
+    ) == (
+        'ALTER TABLE analytics.events ON CLUSTER "eu-west" '
+        "ADD COLUMN IF NOT EXISTS status String DEFAULT '', "
+        'ADD COLUMN IF NOT EXISTS payload String CODEC(ZSTD(3)) '
+        'AFTER status;\n\n'
+    )
+
+
+def test_alter_table_drops_guarded_columns_in_one_statement():
+    assert _migration_sql(
+        'alter_clickhouse_table', 'events',
+        ddl.DropColumn('payload', if_exists=True),
+        ddl.DropColumn('status-value', if_exists=True)
+    ) == (
+        'ALTER TABLE events DROP COLUMN IF EXISTS payload, '
+        'DROP COLUMN IF EXISTS "status-value";\n\n'
+    )
+
+
+def test_alter_table_guarded_columns_can_be_retried_with_data():
+    _reset_database()
+    events = Table(
+        'events', MetaData(), Column('id', types.UInt64),
+        engines.MergeTree(order_by='id')
+    )
+    _create(events)
+
+    with native_engine.begin() as connection:
+        operations = Operations(MigrationContext.configure(connection))
+        connection.execute(events.insert(), [{'id': 1}])
+        for _ in range(2):
+            operations.alter_clickhouse_table(
+                'events',
+                ddl.AddColumn(
+                    Column('status', types.String, server_default=''),
+                    if_not_exists=True
+                ),
+                ddl.AddColumn(Column('payload', types.String,
+                                     clickhouse_codec=func.ZSTD(3)),
+                              if_not_exists=True)
+            )
+        assert connection.execute(
+            select(events.c.id, column('status'), column('payload'))
+        ).one() == (1, '', '')
+
+        for _ in range(2):
+            operations.alter_clickhouse_table(
+                'events', ddl.DropColumn('payload', if_exists=True),
+                ddl.DropColumn('status', if_exists=True)
+            )
+        assert connection.execute(select(events.c.id)).scalars().all() == [1]
+        assert [col['name'] for col in inspect(connection).get_columns(
+            'events'
+        )] == ['id']
+
+
+class AuthzDecision(Enum):
+    none = 0
+    allow = 1
+    deny = 2
+
+
+def test_alter_column_combines_type_and_default():
+    assert _migration_sql(
+        'alter_column', 'events', 'authz-decision', schema='analytics',
+        type_=types.Enum8(AuthzDecision), server_default='none'
+    ) == (
+        'ALTER TABLE analytics.events MODIFY COLUMN "authz-decision" '
+        "Enum8('none' = 0, 'allow' = 1, 'deny' = 2) DEFAULT 'none';\n\n"
+    )
+
+
+def test_alter_column_type_only():
+    assert _migration_sql(
+        'alter_column', 'events', 'value', type_=types.Decimal(30, 8)
+    ) == 'ALTER TABLE events MODIFY COLUMN value Decimal(30, 8);\n\n'
+
+
+@pytest.mark.parametrize('default, clause', [
+    (literal(1) + 2, 'DEFAULT 1 + 2'), (None, 'REMOVE DEFAULT')
+])
+def test_alter_column_default_only(default, clause):
+    assert _migration_sql(
+        'alter_column', 'events', 'value', server_default=default
+    ) == f'ALTER TABLE events MODIFY COLUMN value {clause};\n\n'
+
+
+def test_alter_column_enum_and_default_executes():
+    _reset_database()
+    old_decision = Enum('OldDecision', {'allow': 1, 'deny': 2})
+    table = Table(
+        'events', MetaData(), Column('id', types.UInt64),
+        Column('decision', types.Enum8(old_decision),
+               server_default=literal('allow')),
+        engines.MergeTree(order_by='id')
+    )
+    _create(table)
+
+    with native_engine.begin() as connection:
+        operations = Operations(MigrationContext.configure(connection))
+        operations.alter_column(
+            'events', 'decision', type_=types.Enum8(AuthzDecision),
+            server_default='none'
+        )
+        connection.execute(table.insert(), [{'id': 1}])
+        assert connection.execute(
+            select(column('decision')).select_from(table)
+            .where(table.c.id == 1)
+        ).scalar_one() == 'none'
 
 
 def test_autogenerate_detects_type_change_when_compare_type_enabled():

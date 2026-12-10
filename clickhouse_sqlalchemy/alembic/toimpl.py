@@ -1,51 +1,60 @@
 from alembic.ddl import base
 from alembic.operations import Operations
+from sqlalchemy import table
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.ddl import CreateColumn
 
+from clickhouse_sqlalchemy.sql import ddl
 from . import operations
 
 
 @compiles(base.AddColumn, 'clickhouse')
 def visit_add_column(element, compiler, **kw):
-    cluster = element.column.dialect_options['clickhouse']['cluster']
-    table = base.alter_table(compiler, element.table_name, element.schema)
-    if cluster:
-        table += ' ON CLUSTER ' + compiler.preparer.quote(cluster)
-
-    column = base.add_column(compiler, element.column, **kw)
-    if getattr(element, 'if_not_exists', False):
-        # Alembic 1.15's add_column() compiler helper has no guard argument.
-        column = 'ADD COLUMN IF NOT EXISTS ' + column[len('ADD COLUMN '):]
-    return f'{table} {column}'
+    column = element.column
+    cluster = column.dialect_options['clickhouse']['cluster']
+    action = ddl.AddColumn(
+        column, if_not_exists=getattr(element, 'if_not_exists', False)
+    )
+    return compiler.process(ddl.AlterTable(
+        table(element.table_name, schema=element.schema), action,
+        on_cluster=cluster
+    ))
 
 
 @compiles(base.DropColumn, 'clickhouse')
 def visit_drop_column(element, compiler, **kw):
-    if not getattr(element, 'if_exists', False):
-        return base.visit_drop_column(element, compiler, **kw)
+    action = ddl.DropColumn(
+        element.column.name, if_exists=getattr(element, 'if_exists', False)
+    )
+    return compiler.process(ddl.AlterTable(
+        table(element.table_name, schema=element.schema), action
+    ))
 
-    table = base.alter_table(compiler, element.table_name, element.schema)
-    column = base.format_column_name(compiler, element.column.name)
-    return f'{table} DROP COLUMN IF EXISTS {column}'
+
+@Operations.implementation_for(operations.AlterClickHouseTableOp)
+def alter_clickhouse_table(operations, operation):
+    return operations.execute(ddl.AlterTable(
+        table(operation.table_name, schema=operation.schema),
+        *operation.actions, on_cluster=operation.on_cluster
+    ))
 
 
 @Operations.implementation_for(operations.AddColumnIfNotExistsOp)
 def add_column_if_not_exists(operations, operation):
-    ddl = base.AddColumn(
-        operation.table_name, operation.column, schema=operation.schema
-    )
-    ddl.if_not_exists = True
-    return operations.execute(ddl)
+    column = operation.column
+    return operations.execute(ddl.AlterTable(
+        table(operation.table_name, schema=operation.schema),
+        ddl.AddColumn(column, if_not_exists=True),
+        on_cluster=column.dialect_options['clickhouse']['cluster']
+    ))
 
 
 @Operations.implementation_for(operations.DropColumnIfExistsOp)
 def drop_column_if_exists(operations, operation):
-    ddl = base.DropColumn(
-        operation.table_name, operation.to_column(), schema=operation.schema
-    )
-    ddl.if_exists = True
-    return operations.execute(ddl)
+    return operations.execute(ddl.AlterTable(
+        table(operation.table_name, schema=operation.schema),
+        ddl.DropColumn(operation.column_name, if_exists=True)
+    ))
 
 
 @Operations.implementation_for(operations.CreateMatViewOp)

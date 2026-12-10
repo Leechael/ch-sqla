@@ -145,3 +145,32 @@ The resulting SQL is:
 .. code-block:: sql
 
     ALTER TABLE events ON CLUSTER cluster1 ADD COLUMN payload String AFTER id
+
+To group changes in a single statement, pass ordered actions instead of
+calling each operation separately:
+
+.. code-block:: python
+
+    from clickhouse_sqlalchemy.sql.ddl import AddColumn, DropColumn
+
+    def upgrade():
+        op.alter_clickhouse_table(
+            'events',
+            AddColumn(sa.Column('status', types.String, server_default=''),
+                      if_not_exists=True),
+            AddColumn(sa.Column('payload', types.String,
+                                clickhouse_codec=sa.func.ZSTD(3)),
+                      if_not_exists=True),
+        )
+
+    def downgrade():
+        op.alter_clickhouse_table(
+            'events',
+            DropColumn('payload', if_exists=True),
+            DropColumn('status', if_exists=True),
+        )
+
+Use ``op.alter_column('events', 'decision', type_=types.Enum8(Decision),
+server_default='none')`` to change the type and set a default in one
+``MODIFY COLUMN`` action. Omit ``server_default`` to leave the default
+alone, or pass ``None`` to remove it.

@@ -1,9 +1,51 @@
 from sqlalchemy.sql.ddl import (
     SchemaDropper as SchemaDropperBase, DropTable as DropTableBase,
-    SchemaGenerator as SchemaGeneratorBase, _CreateDropBase
+    SchemaGenerator as SchemaGeneratorBase, _CreateDropBase,
+    ExecutableDDLElement
 )
-from sqlalchemy.sql.expression import UnaryExpression
+from sqlalchemy.sql.expression import ClauseElement, UnaryExpression
 from sqlalchemy.sql.operators import custom_op
+from sqlalchemy.sql.type_api import to_instance
+
+
+class AlterTable(ExecutableDDLElement):
+    """Apply one or more ordered ClickHouse actions in a single ALTER TABLE."""
+
+    __visit_name__ = 'clickhouse_alter_table'
+
+    def __init__(self, table, *actions, on_cluster=None):
+        if not actions:
+            raise ValueError('ALTER TABLE needs at least one action')
+        self.table = table
+        self.actions = actions
+        self.on_cluster = on_cluster
+
+
+class AddColumn(ClauseElement):
+    __visit_name__ = 'clickhouse_add_column'
+
+    def __init__(self, column, *, if_not_exists=False):
+        self.column = column
+        self.if_not_exists = if_not_exists
+
+
+class DropColumn(ClauseElement):
+    __visit_name__ = 'clickhouse_drop_column'
+
+    def __init__(self, name, *, if_exists=False):
+        self.name = name
+        self.if_exists = if_exists
+
+
+class ModifyColumn(ClauseElement):
+    __visit_name__ = 'clickhouse_modify_column'
+
+    def __init__(self, name, *, type_=None, server_default=False):
+        if type_ is None and server_default is False:
+            raise ValueError('MODIFY COLUMN needs a type or server default')
+        self.name = name
+        self.type_ = to_instance(type_) if type_ is not None else None
+        self.server_default = server_default
 
 
 class DropTable(DropTableBase):
