@@ -481,6 +481,90 @@ def test_replicated_materialized_view_infers_columns_and_drops_synchronously():
         assert view.name not in inspect(connection).get_view_names()
 
 
+def test_create_table_contains_inline_skipping_index():
+    sql = ' '.join(_migration_sql(
+        'create_table', 'files', Column('id', types.UInt64),
+        Column('checksum', types.String), engines.MergeTree(order_by='id'),
+        ddl.SkippingIndex('checksum_bloom_idx', 'checksum', 'bloom_filter',
+                          granularity=1),
+        if_not_exists=True
+    ).split())
+    assert sql == (
+        'CREATE TABLE IF NOT EXISTS files ( id UInt64, checksum String, '
+        'INDEX checksum_bloom_idx checksum TYPE bloom_filter GRANULARITY 1 '
+        ') ENGINE = MergeTree() ORDER BY id;'
+    )
+
+
+def test_alter_skipping_indexes_compiles_ordered_actions():
+    assert _migration_sql(
+        'alter_clickhouse_table', 'files',
+        ddl.AddIndex(ddl.SkippingIndex('check-sum', 'checksum', 'bloom_filter',
+                                       granularity=1), if_not_exists=True),
+        ddl.AddIndex(ddl.SkippingIndex(
+            'set_idx', 'id', 'set', type_args=(1000,), granularity=1
+        ), if_not_exists=True),
+        ddl.MaterializeIndex('check-sum'),
+        ddl.DropIndex('old_idx', if_exists=True),
+    ) == (
+        'ALTER TABLE files ADD INDEX IF NOT EXISTS "check-sum" checksum '
+        'TYPE bloom_filter GRANULARITY 1, ADD INDEX IF NOT EXISTS set_idx '
+        'id TYPE set(1000) GRANULARITY 1, MATERIALIZE INDEX "check-sum", '
+        'DROP INDEX IF EXISTS old_idx;\n\n'
+    )
+
+
+def test_skipping_indexes_can_be_materialized_and_dropped_with_existing_data():
+    _reset_database()
+    indexes = table('data_skipping_indices', column('name'), column('table'),
+                    column('database'), column('data_compressed_bytes'),
+                    schema='system')
+    with native_engine.begin() as connection:
+        options = connection.get_execution_options()
+        connection.execution_options(settings={
+            **options.get('settings', {}), 'mutations_sync': 1
+        })
+        operations = Operations(MigrationContext.configure(connection))
+        files = operations.create_table(
+            'files', Column('id', types.UInt64),
+            Column('checksum', types.String), engines.MergeTree(order_by='id'),
+            ddl.SkippingIndex('checksum_bloom_idx', 'checksum',
+                              'bloom_filter', granularity=1)
+        )
+        connection.execute(files.insert(), [{'id': 1, 'checksum': 'abc'}])
+        for _ in range(2):
+            operations.alter_clickhouse_table(
+                'files', ddl.AddIndex(ddl.SkippingIndex(
+                    'id_minmax_idx', files.c.id, 'minmax', granularity=1
+                ), if_not_exists=True), ddl.AddIndex(ddl.SkippingIndex(
+                    'id_set_idx', files.c.id, 'set', type_args=(1000,),
+                    granularity=1
+                ), if_not_exists=True)
+            )
+        operations.alter_clickhouse_table(
+            'files', ddl.MaterializeIndex('id_minmax_idx'),
+            ddl.MaterializeIndex('id_set_idx')
+        )
+        statement = select(
+            indexes.c.name, indexes.c.data_compressed_bytes
+        ).where(indexes.c.table == 'files', indexes.c.database == database)
+        found = dict(connection.execute(statement).all())
+        assert found.keys() == {
+            'checksum_bloom_idx', 'id_minmax_idx', 'id_set_idx'
+        }
+        assert all(size > 0 for size in found.values())
+
+        for _ in range(2):
+            operations.alter_clickhouse_table(
+                'files', ddl.DropIndex('id_minmax_idx', if_exists=True),
+                ddl.DropIndex('id_set_idx', if_exists=True)
+            )
+        assert [row.name for row in connection.execute(statement)] == [
+            'checksum_bloom_idx'
+        ]
+        assert connection.scalar(select(files.c.checksum)) == 'abc'
+
+
 def test_autogenerate_detects_type_change_when_compare_type_enabled():
     _reset_database()
     existing = MetaData()

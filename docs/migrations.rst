@@ -180,6 +180,43 @@ for an atomic exchange on a ClickHouse database that supports
 ``EXCHANGE TABLES``. To wait for a table and its replica to be dropped,
 use ``op.drop_table('staging_events', if_exists=True, clickhouse_sync=True)``.
 
+Data skipping indexes
+---------------------
+
+Add a ``SkippingIndex`` directly to ``op.create_table`` to emit it inline:
+
+.. code-block:: python
+
+    from clickhouse_sqlalchemy.sql.ddl import (
+        AddIndex, DropIndex, MaterializeIndex, SkippingIndex
+    )
+
+    op.create_table(
+        'files', sa.Column('id', types.UInt64),
+        sa.Column('checksum', types.String),
+        engines.MergeTree(order_by='id'),
+        SkippingIndex('checksum_bloom_idx', 'checksum', 'bloom_filter',
+                      granularity=1),
+    )
+
+For an existing table, adding an index and materializing it for existing
+parts are separate actions:
+
+.. code-block:: python
+
+    op.alter_clickhouse_table(
+        'files', AddIndex(
+            SkippingIndex('id_set_idx', 'id', 'set', type_args=(1000,),
+                          granularity=1),
+            if_not_exists=True,
+        ),
+    )
+    op.alter_clickhouse_table('files', MaterializeIndex('id_set_idx'))
+    op.alter_clickhouse_table('files', DropIndex('id_set_idx', if_exists=True))
+
+These actions are for hand-written migrations. The dialect does not reflect
+skipping indexes or autogenerate index changes.
+
 Views from SQLAlchemy SELECT statements
 --------------------------------------
 

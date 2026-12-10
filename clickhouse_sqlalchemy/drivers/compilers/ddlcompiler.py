@@ -1,4 +1,4 @@
-from sqlalchemy import util as sa_util, types as sqltypes, exc, schema
+from sqlalchemy import util as sa_util, types as sqltypes, exc, literal, schema
 from sqlalchemy.sql import compiler, ClauseElement, expression
 from sqlalchemy.sql.ddl import CreateColumn
 from sqlalchemy.sql.elements import TextClause
@@ -125,6 +125,33 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
                 default = default.arg
             clause += ' DEFAULT ' + self.render_default_string(default)
         return clause
+
+    def visit_skipping_index(self, index, *, if_not_exists=False, **kw):
+        name = self.preparer.quote(index.name)
+        expr = self.sql_compiler.process(
+            index.expression, include_table=False, literal_binds=True
+        )
+        index_type = index.index_type
+        if index.type_args:
+            args = ', '.join(self.sql_compiler.process(
+                literal(arg), literal_binds=True
+            ) for arg in index.type_args)
+            index_type += f'({args})'
+        guard = 'IF NOT EXISTS ' if if_not_exists else ''
+        return (f'INDEX {guard}{name} {expr} TYPE {index_type} '
+                f'GRANULARITY {index.granularity}')
+
+    def visit_clickhouse_add_index(self, add, **kw):
+        return 'ADD ' + self.process(
+            add.index, if_not_exists=add.if_not_exists
+        )
+
+    def visit_clickhouse_drop_index(self, drop, **kw):
+        guard = 'IF EXISTS ' if drop.if_exists else ''
+        return f'DROP INDEX {guard}{self.preparer.quote(drop.name)}'
+
+    def visit_clickhouse_materialize_index(self, materialize, **kw):
+        return 'MATERIALIZE INDEX ' + self.preparer.quote(materialize.name)
 
     def visit_primary_key_constraint(self, constraint, **kw):
         # Do not render PKs.

@@ -1,10 +1,15 @@
-from sqlalchemy import Column, MetaData, Table
+import re
+
+from sqlalchemy import Column, MetaData, Table, column
+from sqlalchemy.schema import Constraint
 from sqlalchemy.sql.ddl import (
     SchemaDropper as SchemaDropperBase, DropTable as DropTableBase,
     SchemaGenerator as SchemaGeneratorBase, _CreateDropBase,
     ExecutableDDLElement
 )
-from sqlalchemy.sql.expression import ClauseElement, UnaryExpression
+from sqlalchemy.sql.expression import (
+    ClauseElement, ColumnElement, UnaryExpression
+)
 from sqlalchemy.sql.operators import custom_op
 from sqlalchemy.sql.selectable import SelectBase
 from sqlalchemy.sql.type_api import to_instance
@@ -48,6 +53,58 @@ class ModifyColumn(ClauseElement):
         self.name = name
         self.type_ = to_instance(type_) if type_ is not None else None
         self.server_default = server_default
+
+
+class SkippingIndex(Constraint):
+    """A ClickHouse data skipping index usable inline in CREATE TABLE."""
+
+    __visit_name__ = 'skipping_index'
+
+    def __init__(self, name, expression, index_type, *, type_args=(),
+                 granularity):
+        super().__init__(name=name)
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', index_type):
+            raise ValueError('index_type must be a ClickHouse type name')
+        if type(granularity) is not int or granularity < 1:
+            raise ValueError('granularity must be a positive integer')
+        self.expression = (
+            column(expression) if isinstance(expression, str) else expression
+        )
+        if not isinstance(self.expression, ColumnElement):
+            raise TypeError('A skipping index needs a column or expression')
+        self.index_type = index_type
+        self.type_args = tuple(type_args)
+        self.granularity = granularity
+
+    def _copy(self, **kw):
+        copy = SkippingIndex(
+            self.name, self.expression, self.index_type,
+            type_args=self.type_args, granularity=self.granularity
+        )
+        return self._schema_item_copy(copy)
+
+
+class AddIndex(ClauseElement):
+    __visit_name__ = 'clickhouse_add_index'
+
+    def __init__(self, index, *, if_not_exists=False):
+        self.index = index
+        self.if_not_exists = if_not_exists
+
+
+class DropIndex(ClauseElement):
+    __visit_name__ = 'clickhouse_drop_index'
+
+    def __init__(self, name, *, if_exists=False):
+        self.name = name
+        self.if_exists = if_exists
+
+
+class MaterializeIndex(ClauseElement):
+    __visit_name__ = 'clickhouse_materialize_index'
+
+    def __init__(self, name):
+        self.name = name
 
 
 class DropTable(DropTableBase):
