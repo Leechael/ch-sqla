@@ -1,4 +1,6 @@
-from sqlalchemy import func, Column, MetaData, Table, types as sqltypes
+from sqlalchemy import (
+    func, table, Column, MetaData, Table, types as sqltypes, exc
+)
 from sqlalchemy.sql.type_api import to_instance
 
 try:
@@ -10,7 +12,7 @@ except ImportError:
     raise RuntimeError('alembic must be installed')
 
 from clickhouse_sqlalchemy import types, engines
-from clickhouse_sqlalchemy.sql.ddl import DropTable
+from clickhouse_sqlalchemy.sql.ddl import AlterTable, DropTable, ModifyColumn
 from .comparators import compare_mat_view
 from .renderers import (
     render_attach_mat_view, render_detach_mat_view,
@@ -29,6 +31,13 @@ def _version_table_columns(version_table_pk):
         Column('version_num', types.String, primary_key=version_table_pk),
         Column('row_id', types.UUID, server_default=func.generateUUIDv4()),
     )
+
+
+_NON_NULLABLE_TYPES = (
+    types.Array, types.Map, types.Tuple, types.Nested,
+    types.AggregateFunction, types.SimpleAggregateFunction,
+    types.JSON, types.Nothing, types.Null,
+)
 
 
 class ClickHouseDialectImpl(impl.DefaultImpl):
@@ -198,12 +207,66 @@ class ClickHouseDialectImpl(impl.DefaultImpl):
             args.append(nested)
         return '{}{}({})'.format(self.type_prefix, name, ', '.join(args))
 
-    def drop_table(self, table):
+    def alter_column(
+            self, table_name, column_name, *, type_=None,
+            server_default=False, nullable=None, schema=None,
+            existing_type=None, **kw
+    ):
+        explicit_type = type_ is not None
+        if nullable is not None:
+            column_type = type_ if explicit_type else existing_type
+            if column_type is None:
+                raise exc.CompileError(
+                    'Changing ClickHouse nullability needs type_ or '
+                    'existing_type'
+                )
+            type_ = to_instance(column_type)
+            if isinstance(type_, types.LowCardinality):
+                nested = to_instance(type_.nested_type)
+                if isinstance(nested, types.Nullable):
+                    if not nullable:
+                        type_ = types.LowCardinality(nested.nested_type)
+                elif nullable:
+                    type_ = types.LowCardinality(types.Nullable(nested))
+            elif isinstance(type_, types.Nullable):
+                if not nullable:
+                    type_ = type_.nested_type
+            elif isinstance(type_, _NON_NULLABLE_TYPES):
+                if nullable and not explicit_type:
+                    raise exc.CompileError(
+                        f'ClickHouse {type_.__class__.__name__} columns '
+                        'cannot be Nullable'
+                    )
+            elif nullable:
+                type_ = types.Nullable(type_)
+
+        if type_ is not None and server_default is None:
+            target = table(table_name, schema=schema)
+            self._exec(AlterTable(
+                target, ModifyColumn(column_name, server_default=None)
+            ))
+            self._exec(AlterTable(
+                target, ModifyColumn(column_name, type_=type_)
+            ))
+        elif type_ is not None or server_default is not False:
+            self._exec(AlterTable(
+                table(table_name, schema=schema),
+                ModifyColumn(
+                    column_name, type_=type_, server_default=server_default
+                )
+            ))
+
+        super().alter_column(
+            table_name, column_name, schema=schema,
+            existing_type=existing_type, **kw
+        )
+
+    def drop_table(self, table, **kw):
         table.dispatch.before_drop(
             table, self.connection, checkfirst=False, _ddl_runner=self
         )
 
-        self._exec(DropTable(table))
+        self._exec(DropTable(table, **kw))
 
         table.dispatch.after_drop(
             table, self.connection, checkfirst=False, _ddl_runner=self

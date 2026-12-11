@@ -1,5 +1,136 @@
 from alembic.operations import Operations, MigrateOperation
-from alembic.operations.ops import ExecuteSQLOp
+from alembic.operations.ops import AddColumnOp, DropColumnOp, ExecuteSQLOp
+
+
+@Operations.register_operation('alter_clickhouse_table')
+class AlterClickHouseTableOp(MigrateOperation):
+    def __init__(self, table_name, actions, schema, on_cluster):
+        self.table_name = table_name
+        self.actions = actions
+        self.schema = schema
+        self.on_cluster = on_cluster
+
+    @classmethod
+    def alter_clickhouse_table(cls, operations, table_name, *actions,
+                               schema=None, on_cluster=None):
+        """Apply ordered ClickHouse actions in one ALTER TABLE statement."""
+        return operations.invoke(cls(table_name, actions, schema, on_cluster))
+
+
+@Operations.register_operation('add_column_if_not_exists')
+class AddColumnIfNotExistsOp(AddColumnOp):
+    def __init__(self, table_name, column, *, schema=None, on_cluster=None,
+                 **kw):
+        super().__init__(table_name, column, schema=schema, **kw)
+        self.on_cluster = on_cluster
+
+    @classmethod
+    def add_column_if_not_exists(cls, operations, table_name, column, *,
+                                 schema=None, on_cluster=None):
+        """Add a column if absent, including on Alembic 1.15."""
+        return operations.invoke(
+            cls(table_name, column, schema=schema, on_cluster=on_cluster)
+        )
+
+
+@Operations.register_operation('drop_column_if_exists')
+class DropColumnIfExistsOp(DropColumnOp):
+    def __init__(self, table_name, column_name, *, schema=None,
+                 on_cluster=None, **kw):
+        super().__init__(table_name, column_name, schema=schema, **kw)
+        self.on_cluster = on_cluster
+
+    @classmethod
+    def drop_column_if_exists(cls, operations, table_name, column_name, *,
+                              schema=None, on_cluster=None):
+        """Drop a column if present (including on Alembic 1.15)."""
+        return operations.invoke(
+            cls(table_name, column_name, schema=schema, on_cluster=on_cluster)
+        )
+
+
+@Operations.register_operation('exchange_tables')
+class ExchangeTablesOp(MigrateOperation):
+    def __init__(self, left_name, right_name, schema, on_cluster):
+        self.left_name = left_name
+        self.right_name = right_name
+        self.schema = schema
+        self.on_cluster = on_cluster
+
+    @classmethod
+    def exchange_tables(cls, operations, left_name, right_name, *, schema=None,
+                        on_cluster=None):
+        """Atomically exchange two table names in ClickHouse."""
+        return operations.invoke(
+            cls(left_name, right_name, schema, on_cluster)
+        )
+
+
+@Operations.register_operation('create_view')
+class CreateViewOp(MigrateOperation):
+    def __init__(self, name, selectable, *, schema=None,
+                 if_not_exists=False, on_cluster=None):
+        self.name = name
+        self.selectable = selectable
+        self.schema = schema
+        self.if_not_exists = if_not_exists
+        self.on_cluster = on_cluster
+
+    @classmethod
+    def create_view(cls, operations, name, selectable, *, schema=None,
+                    if_not_exists=False, on_cluster=None):
+        """Create a ClickHouse view from a SQLAlchemy SELECT."""
+        return operations.invoke(cls(
+            name, selectable, schema=schema, if_not_exists=if_not_exists,
+            on_cluster=on_cluster
+        ))
+
+    def reverse(self):
+        return DropViewOp(
+            self.name, schema=self.schema, on_cluster=self.on_cluster
+        )
+
+
+@Operations.register_operation('drop_view')
+class DropViewOp(MigrateOperation):
+    def __init__(self, name, *, schema=None, if_exists=False, on_cluster=None):
+        self.name = name
+        self.schema = schema
+        self.if_exists = if_exists
+        self.on_cluster = on_cluster
+
+    @classmethod
+    def drop_view(cls, operations, name, *, schema=None, if_exists=False,
+                  on_cluster=None):
+        """Drop a regular view or a materialized view with a TO target."""
+        return operations.invoke(cls(
+            name, schema=schema, if_exists=if_exists, on_cluster=on_cluster
+        ))
+
+
+@Operations.register_operation('create_materialized_view')
+class CreateMaterializedViewOp(MigrateOperation):
+    def __init__(self, name, selectable, *, to=None, engine=None, schema=None,
+                 if_not_exists=False, on_cluster=None, populate=False):
+        self.name = name
+        self.selectable = selectable
+        self.to = to
+        self.engine = engine
+        self.schema = schema
+        self.if_not_exists = if_not_exists
+        self.on_cluster = on_cluster
+        self.populate = populate
+
+    @classmethod
+    def create_materialized_view(cls, operations, name, selectable, *, to=None,
+                                 engine=None, schema=None, if_not_exists=False,
+                                 on_cluster=None, populate=False):
+        """Create a materialized view from a SELECT with inferred columns."""
+        return operations.invoke(cls(
+            name, selectable, to=to, engine=engine, schema=schema,
+            if_not_exists=if_not_exists, on_cluster=on_cluster,
+            populate=populate
+        ))
 
 
 @Operations.register_operation('create_mat_view')

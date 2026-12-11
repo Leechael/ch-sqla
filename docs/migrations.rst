@@ -120,6 +120,10 @@ See ClickHouse's Materialized View documentation.
 
 For ``op.add_column`` you can add:
 
+* To guard ADD or DROP COLUMN on Alembic 1.15 or later, import
+  ``clickhouse_sqlalchemy.alembic.dialect`` in ``env.py`` and use
+  ``op.add_column_if_not_exists(table_name, column, schema=..., on_cluster=...)``
+  or ``op.drop_column_if_exists(table_name, column_name, schema=..., on_cluster=...)``.
 * ``AFTER name_after``: ``op.add_column(..., sa.Column(..., clickhouse_after=sa.text('my_column')))``.
 * ``ON CLUSTER``: set ``clickhouse_cluster`` on the column in the migration.
   Omitting it leaves out the clause, even if the table declares a cluster.
@@ -141,3 +145,102 @@ The resulting SQL is:
 .. code-block:: sql
 
     ALTER TABLE events ON CLUSTER cluster1 ADD COLUMN payload String AFTER id
+
+To group changes in a single statement, pass ordered actions instead of
+calling each operation separately:
+
+.. code-block:: python
+
+    from clickhouse_sqlalchemy.sql.ddl import AddColumn, DropColumn
+
+    def upgrade():
+        op.alter_clickhouse_table(
+            'events',
+            AddColumn(sa.Column('status', types.String, server_default=''),
+                      if_not_exists=True),
+            AddColumn(sa.Column('payload', types.String,
+                                clickhouse_codec=sa.func.ZSTD(3)),
+                      if_not_exists=True),
+        )
+
+    def downgrade():
+        op.alter_clickhouse_table(
+            'events',
+            DropColumn('payload', if_exists=True),
+            DropColumn('status', if_exists=True),
+        )
+
+Use ``op.alter_column('events', 'decision', type_=types.Enum8(Decision),
+server_default='none')`` to change the type and set a default in one
+``MODIFY COLUMN`` action. Omit ``server_default`` to leave the default
+alone, or pass ``None`` to remove it.
+
+Use ``op.exchange_tables('events', 'staging_events', schema='analytics')``
+for an atomic exchange on a ClickHouse database that supports
+``EXCHANGE TABLES``. To wait for a table and its replica to be dropped,
+use ``op.drop_table('staging_events', if_exists=True, clickhouse_sync=True)``.
+
+Data skipping indexes
+---------------------
+
+Add a ``SkippingIndex`` directly to ``op.create_table`` to emit it inline:
+
+.. code-block:: python
+
+    from clickhouse_sqlalchemy.sql.ddl import (
+        AddIndex, DropIndex, MaterializeIndex, SkippingIndex
+    )
+
+    op.create_table(
+        'files', sa.Column('id', types.UInt64),
+        sa.Column('checksum', types.String),
+        engines.MergeTree(order_by='id'),
+        SkippingIndex('checksum_bloom_idx', 'checksum', 'bloom_filter',
+                      granularity=1),
+    )
+
+For an existing table, adding an index and materializing it for existing
+parts are separate actions:
+
+.. code-block:: python
+
+    op.alter_clickhouse_table(
+        'files', AddIndex(
+            SkippingIndex('id_set_idx', 'id', 'set', type_args=(1000,),
+                          granularity=1),
+            if_not_exists=True,
+        ),
+    )
+    op.alter_clickhouse_table('files', MaterializeIndex('id_set_idx'))
+    op.alter_clickhouse_table('files', DropIndex('id_set_idx', if_exists=True))
+
+Inline ``SkippingIndex`` definitions on a ``Table`` are rendered when
+autogenerating ``create_table``. Existing tables do not reflect skipping
+indexes or autogenerate index diffs, so ``AddIndex``, ``MaterializeIndex``, and
+``DropIndex`` are for hand-written migrations.
+
+Views from SQLAlchemy SELECT statements
+---------------------------------------
+
+Use ``op.create_view('billing_records', source_select, if_not_exists=True)``
+for a regular view. Materialized views can write to an existing table or let
+ClickHouse infer their storage columns from the SELECT:
+
+.. code-block:: python
+
+    # An existing SQLAlchemy Table (its schema is preserved).
+    op.create_materialized_view('billing_mv', source_select, to=target_table)
+
+    op.create_materialized_view(
+        'billing_hourly_summary', hourly_select,
+        engine=engines.ReplicatedSummingMergeTree(
+            partition_by=sa.func.toYYYYMM(sa.column('hour')),
+            order_by=('instance_id', 'hour'),
+        ),
+    )
+
+Use ``op.drop_view('billing_mv', if_exists=True)`` for the regular or
+``TO`` form. To synchronously drop the materialized view and its own storage,
+use ``op.drop_table('billing_hourly_summary', if_exists=True,
+clickhouse_sync=True)``. The ``TO`` form does not backfill earlier inserts;
+backfill the target separately before creating the view.

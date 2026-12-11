@@ -1,4 +1,4 @@
-from sqlalchemy import util as sa_util, types as sqltypes, exc
+from sqlalchemy import util as sa_util, types as sqltypes, exc, literal, schema
 from sqlalchemy.sql import compiler, ClauseElement, expression
 from sqlalchemy.sql.ddl import CreateColumn
 from sqlalchemy.sql.elements import TextClause
@@ -7,6 +7,15 @@ from sqlalchemy.types import String
 
 
 class ClickHouseDDLCompiler(compiler.DDLCompiler):
+    def render_default_string(self, default):
+        if isinstance(default, str):
+            return self.sql_compiler.render_literal_value(
+                default, sqltypes.STRINGTYPE
+            )
+        return self.sql_compiler.process(
+            default, literal_binds=True, include_table=False
+        )
+
     def _get_default_string(self, default, name):
         if default == "":
             return "''"
@@ -35,8 +44,14 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
         opts = column.dialect_options.get('clickhouse', {})
 
         if column.server_default is not None:
-            colspec += " DEFAULT " + self._get_default_string(
-                column.server_default.arg, 'server_default'
+            if isinstance(
+                column.server_default, (schema.Computed, schema.Identity)
+            ):
+                raise exc.CompileError(
+                    'Computed and identity columns are not supported'
+                )
+            colspec += " DEFAULT " + self.render_default_string(
+                column.server_default.arg
             )
         elif opts.get('materialized') is not None:
             colspec += " MATERIALIZED " + self._get_default_string(
@@ -55,9 +70,13 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
 
         codec = opts.get('codec')
         if codec is not None:
-            if isinstance(codec, (list, tuple)):
-                codec = ', '.join(codec)
-            colspec += " CODEC({0})".format(codec)
+            codecs = codec if isinstance(codec, (list, tuple)) else (codec,)
+            colspec += ' CODEC(' + ', '.join(
+                self.sql_compiler.process(item, literal_binds=True,
+                                          include_table=False)
+                if isinstance(item, ClauseElement) else item
+                for item in codecs
+            ) + ')'
 
         if include_after and opts.get('after') is not None:
             colspec += " AFTER " + self._get_default_string(
@@ -81,6 +100,73 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
         if const:
             text += ' ' + const
         return text
+
+    def visit_clickhouse_alter_table(self, alter, **kw):
+        table = self.preparer.format_table(alter.table)
+        if alter.on_cluster:
+            table += ' ON CLUSTER ' + self.preparer.quote(alter.on_cluster)
+        actions = ', '.join(self.process(action) for action in alter.actions)
+        return f'ALTER TABLE {table} {actions}'
+
+    def visit_clickhouse_add_column(self, add, **kw):
+        column = add.column
+        spec = self.get_column_specification(column)
+        constraints = ' '.join(self.process(c) for c in column.constraints)
+        if constraints:
+            spec += ' ' + constraints
+        guard = 'IF NOT EXISTS ' if add.if_not_exists else ''
+        return f'ADD COLUMN {guard}{spec}'
+
+    def visit_clickhouse_drop_column(self, drop, **kw):
+        guard = 'IF EXISTS ' if drop.if_exists else ''
+        return f'DROP COLUMN {guard}{self.preparer.quote(drop.name)}'
+
+    def visit_clickhouse_modify_column(self, modify, **kw):
+        name = self.preparer.quote(modify.name)
+        clause = f'MODIFY COLUMN {name}'
+        if modify.type_ is not None:
+            clause += ' ' + self.dialect.type_compiler.process(modify.type_)
+        default = modify.server_default
+        if default is None:
+            remove = f'MODIFY COLUMN {name} REMOVE DEFAULT'
+            return remove if modify.type_ is None else f'{remove}, {clause}'
+        if default is not False:
+            if isinstance(default, (schema.Computed, schema.Identity)):
+                raise exc.CompileError(
+                    'Computed and identity columns are not supported by '
+                    'MODIFY COLUMN'
+                )
+            if isinstance(default, schema.DefaultClause):
+                default = default.arg
+            clause += ' DEFAULT ' + self.render_default_string(default)
+        return clause
+
+    def visit_skipping_index(self, index, *, if_not_exists=False, **kw):
+        name = self.preparer.quote(index.name)
+        expr = self.sql_compiler.process(
+            index.expression, include_table=False, literal_binds=True
+        )
+        index_type = index.index_type
+        if index.type_args:
+            args = ', '.join(self.sql_compiler.process(
+                literal(arg), literal_binds=True
+            ) for arg in index.type_args)
+            index_type += f'({args})'
+        guard = 'IF NOT EXISTS ' if if_not_exists else ''
+        return (f'INDEX {guard}{name} {expr} TYPE {index_type} '
+                f'GRANULARITY {index.granularity}')
+
+    def visit_clickhouse_add_index(self, add, **kw):
+        return 'ADD ' + self.process(
+            add.index, if_not_exists=add.if_not_exists
+        )
+
+    def visit_clickhouse_drop_index(self, drop, **kw):
+        guard = 'IF EXISTS ' if drop.if_exists else ''
+        return f'DROP INDEX {guard}{self.preparer.quote(drop.name)}'
+
+    def visit_clickhouse_materialize_index(self, materialize, **kw):
+        return 'MATERIALIZE INDEX ' + self.preparer.quote(materialize.name)
 
     def visit_primary_key_constraint(self, constraint, **kw):
         # Do not render PKs.
@@ -219,7 +305,34 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
             text += ' COMMENT ' + literal
         return text
 
-    def visit_create_materialized_view(self, create):
+    def _create_view_prefix(self, create, kind):
+        guard = 'IF NOT EXISTS ' if create.if_not_exists else ''
+        name = self.preparer.format_table(create.element)
+        text = f'CREATE {kind} {guard}{name}'
+        if create.on_cluster:
+            text += ' ON CLUSTER ' + self.preparer.quote(create.on_cluster)
+        return text
+
+    def visit_create_view(self, create, **kw):
+        return self._create_view_prefix(create, 'VIEW') + (
+            ' AS ' + self.sql_compiler.process(
+                create.selectable, literal_binds=True
+            )
+        )
+
+    def visit_create_materialized_view(self, create, **kw):
+        if create.selectable is not None:
+            text = self._create_view_prefix(create, 'MATERIALIZED VIEW')
+            if create.to is not None:
+                text += ' TO ' + self.preparer.format_table(create.to)
+            else:
+                text += self.post_create_table(create.storage).rstrip()
+            if create.populate:
+                text += ' POPULATE'
+            return text + ' AS ' + self.sql_compiler.process(
+                create.selectable, literal_binds=True
+            )
+
         mv = create.element
         text = '\nCREATE MATERIALIZED VIEW '
 
@@ -232,7 +345,7 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
             text += ' ON CLUSTER ' + self.preparer.quote(mv.cluster)
 
         if mv.to:
-            text += ' TO ' + self.preparer.quote(mv.inner_table.name)
+            text += ' TO ' + self.preparer.format_table(mv.inner_table)
 
         else:
             text += ' ('
@@ -275,9 +388,20 @@ class ClickHouseDDLCompiler(compiler.DDLCompiler):
                 self.preparer.quote(drop.on_cluster)
             )
 
+        if getattr(drop, 'sync', False):
+            rv += ' SYNC'
+
         return rv
 
-    def visit_view(self, drop):
+    def visit_exchange_tables(self, exchange, **kw):
+        left = self.preparer.format_table(exchange.left)
+        right = self.preparer.format_table(exchange.right)
+        text = f'EXCHANGE TABLES {left} AND {right}'
+        if exchange.on_cluster:
+            text += ' ON CLUSTER ' + self.preparer.quote(exchange.on_cluster)
+        return text
+
+    def visit_drop_view(self, drop, **kw):
         text = '\nDROP VIEW '
 
         if getattr(drop, "if_exists", False):
