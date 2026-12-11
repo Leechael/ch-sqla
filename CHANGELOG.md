@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-10
+### Added
+- [Alembic] Apply ordered column and index actions in a single `ALTER TABLE`, including guarded column changes and index materialization.
+- [DDL] Support atomic `EXCHANGE TABLES`, `DROP TABLE ... SYNC`, and inline data skipping indexes in `CREATE TABLE`. Alembic renders inline index definitions when generating new-table migrations.
+- [DDL] Create views and materialized views from SQLAlchemy selectables, with a schema-qualified destination table or inferred storage columns.
+
+### Fixed
+- [Alembic] Restore compatibility with Alembic 1.15.2. Compile type and default changes into one `MODIFY COLUMN` action.
+- [DDL] Compile `DropView` as `DROP VIEW` and accept SQLAlchemy codec expressions such as `func.ZSTD(3)`.
+
 ## [0.4.0]
 ### Changed
 - First release under the `ch-sqla` distribution name on PyPI. The `clickhouse_sqlalchemy` import and SQLAlchemy dialect URLs are unchanged.
