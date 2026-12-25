@@ -40,7 +40,7 @@ dependencies = [
     "SQLAlchemy>=2.0.0,<2.1.0",
     "requests",
     "clickhouse-driver>=0.1.2",
-    "ch-asyncio>=0.5.0",
+    "ch-asyncio @ git+https://github.com/Leechael/ch-asyncio@2e83ff0c072260dd763f36827aff02b41d072193",
 ]
 
 [project.optional-dependencies]

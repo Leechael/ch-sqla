@@ -487,7 +487,7 @@ async def test_native_pool_connects_lazily_and_pings_only_reuse(
 @pytest.mark.parametrize(
     'failure, error_type, cause_type',
     [
-        ('eof', asynch.errors.NetworkError, asynch.errors.OperationalError),
+        ('eof', asynch.errors.NetworkError, type(None)),
         ('timeout', asynch.errors.SocketTimeoutError, asyncio.TimeoutError),
         ('protocol', asynch.errors.NetworkError,
          asynch.errors.UnexpectedPacketFromServerError),
