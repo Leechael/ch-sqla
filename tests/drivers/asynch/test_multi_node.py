@@ -1,4 +1,5 @@
 import asyncio
+import socket
 from uuid import uuid4
 
 import pytest
@@ -11,11 +12,21 @@ from sqlalchemy.pool import NullPool
 from tests.config import host, password, port, user
 
 
+def _bound_socket(port=0):
+    """Hold a port without listening: clients are refused and nobody else can
+    take it."""
+    sock = socket.socket()
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(('127.0.0.1', port))
+    return sock
+
+
 class Node:
     """A TCP relay to the test server, so a test can take one address away."""
 
     def __init__(self):
-        self.port = None
+        self._socket = _bound_socket()
+        self.port = self._socket.getsockname()[1]
         self.received = bytearray()
         self.handshake_failure = None
         self.stop_while_receiving = None
@@ -24,16 +35,20 @@ class Node:
         self._clients = []
 
     async def start(self):
-        # The first start picks a free port. A restart has to reuse it.
         self._server = await asyncio.start_server(
-            self._serve, '127.0.0.1', self.port
+            self._serve, sock=self._socket
         )
-        self.port = self._server.sockets[0].getsockname()[1]
 
     def stop(self):
-        self._server.close()
+        if self._server.is_serving():
+            self._server.close()
+            self._socket = _bound_socket(self.port)
         for client in self._clients:
             client.close()
+
+    def close(self):
+        self.stop()
+        self._socket.close()
 
     async def _serve(self, reader, client):
         self._clients.append(client)
@@ -77,7 +92,7 @@ async def nodes():
         await node.start()
     yield nodes
     for node in nodes.values():
-        node.stop()
+        node.close()
 
 
 def _create_engine(nodes, **options):
