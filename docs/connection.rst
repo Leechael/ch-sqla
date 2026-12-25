@@ -201,7 +201,7 @@ Limits:
 
 - The nodes are tried in order, and only when a connection is opened. An open
   connection stays on its node, even after an earlier node comes back.
-- Any answer from a node ends the attempt. If the first node rejects the login,
+- If a node rejects the connection, for example because of a wrong password,
   the next node is not tried.
 - A statement that was sent is never repeated on another node. If the
   connection is lost before the answer arrives, the statement raises an error,
