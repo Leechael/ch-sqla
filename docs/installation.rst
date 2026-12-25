@@ -16,7 +16,7 @@ These dependencies are installed automatically:
 * `SQLAlchemy`_ 2.0 (versions ``>=2.0.0,<2.1.0``).
 * `clickhouse-driver`_ for native (TCP) connections.
 * `requests`_ for HTTP connections.
-* `ch-asyncio`_ ``>=0.5.0`` for asyncio native (TCP) connections
+* `ch-asyncio`_ ``>=0.5.1`` for asyncio native (TCP) connections
   (import name ``asynch``; `source <https://github.com/Leechael/ch-asyncio>`_).
 
 .. _SQLAlchemy: https://pypi.org/project/SQLAlchemy/
