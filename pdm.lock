@@ -5,7 +5,7 @@
 groups = ["default", "coverage", "docs", "lint", "test"]
 strategy = ["inherit_metadata"]
 lock_version = "4.5.0"
-content_hash = "sha256:1e71f5f477d1795085533e6993a9d52d0bc3c13980769222f4dcb38fc2303c21"
+content_hash = "sha256:6a306ef6ba7614e082f009488f8bb72fab4e77e63a1f6c49c25e2625c962f408"
 
 [[metadata.targets]]
 requires_python = "~=3.9"
@@ -78,10 +78,7 @@ files = [
 [[package]]
 name = "ch-asyncio"
 version = "0.5.1"
-requires_python = ">=3.9,<4.0"
-git = "https://github.com/Leechael/ch-asyncio"
-ref = "ad6891c2a58500f14115dae1e5d2d6c2718d72ac"
-revision = "ad6891c2a58500f14115dae1e5d2d6c2718d72ac"
+requires_python = "<4.0,>=3.9"
 summary = "An asyncio driver for ClickHouse with native TCP support"
 groups = ["default"]
 dependencies = [
@@ -91,6 +88,10 @@ dependencies = [
     "pytz<2027.0,>=2025.1",
     "tzlocal<6.0.0,>=5.3.1",
     "zstd<2.0.0.0,>=1.5.6.6",
+]
+files = [
+    {file = "ch_asyncio-0.5.1-py3-none-any.whl", hash = "sha256:ef1bb2ea286cdb6a3ea37d39e1765255ea916934d15e9151d13a60f6bd5efbd7"},
+    {file = "ch_asyncio-0.5.1.tar.gz", hash = "sha256:a2e0be73e0e88b480b1e0d2e6f25d3642dd1cbf9de028fce23e237993ed9ec4f"},
 ]
 
 [[package]]
