@@ -18,6 +18,7 @@ class Node:
         self.port = None
         self.received = bytearray()
         self.handshake_failure = None
+        self.stop_while_receiving = None
         self.stop_before_answering = None
         self._server = None
         self._clients = []
@@ -48,18 +49,21 @@ class Node:
             )
         client.close()
 
+    def _has_received(self, data):
+        return data is not None and data in self.received
+
     async def _relay_requests(self, reader, server):
         while data := await reader.read(65536):
             self.received += data
+            if self._has_received(self.stop_while_receiving):
+                self.stop()
+                break
             server.write(data)
         server.close()
 
     async def _relay_answers(self, reader, client):
         while data := await reader.read(65536):
-            if (
-                self.stop_before_answering is not None
-                and self.stop_before_answering in self.received
-            ):
+            if self._has_received(self.stop_before_answering):
                 self.stop()
                 return
             client.write(data)
@@ -136,23 +140,31 @@ async def test_pool_replaces_connection_to_lost_node(engine, nodes):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'lost', ['before-first-statement', 'between-statements', 'before-answer'],
-)
+@pytest.mark.parametrize('lost', [
+    'before-first-statement', 'between-statements', 'during-upload',
+    'before-answer',
+])
 async def test_lost_node_fails_statement_without_replay(engine, nodes, lost):
     marker = uuid4().hex
+    statement, rows = f"SELECT '{marker}'", None
     async with engine.connect() as conn:
         if lost == 'between-statements':
             assert await _run_statement(conn, nodes) == ['first']
-        if lost == 'before-answer':
+        if lost == 'during-upload':
+            # More than the socket buffers hold, so the driver is still sending
+            # when the node goes away.
+            statement = "INSERT INTO FUNCTION null('x String') VALUES"
+            rows = [{'x': marker * 1000}] * 1000
+            nodes['first'].stop_while_receiving = marker.encode()
+        elif lost == 'before-answer':
             nodes['first'].stop_before_answering = marker.encode()
         else:
             nodes['first'].stop()
 
         with pytest.raises(exc.OperationalError):
-            await conn.execute(text(f"SELECT '{marker}'"))
+            await conn.exec_driver_sql(statement, rows)
         assert conn.invalidated
-    assert marker.encode() not in nodes['second'].received
+    assert statement.encode() not in nodes['second'].received
 
     async with engine.connect() as conn:
         assert await _run_statement(conn, nodes) == ['second']
