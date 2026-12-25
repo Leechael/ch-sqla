@@ -37,26 +37,41 @@ class Node:
         self.stop_while_receiving = None
         self.stop_before_answering = None
         self._server = None
-        self._clients = []
+        self._writers = []
+        self._tasks = []
 
     async def start(self):
         self._server = await asyncio.start_server(
-            self._serve, sock=self._socket
+            self._accept, sock=self._socket
         )
 
     def stop(self):
         if self._server.is_serving():
             self._server.close()
             self._socket = _bound_socket(self.port)
-        for client in self._clients:
-            client.close()
+        for writer in self._writers:
+            writer.close()
 
-    def close(self):
+    async def close(self):
+        """Stop and leave no task or connection behind."""
+        for task in self._tasks:
+            task.cancel()
+        results = await asyncio.gather(*self._tasks, return_exceptions=True)
         self.stop()
+        for writer in self._writers:
+            with suppress(*DISCONNECTS):
+                await writer.wait_closed()
+        await self._server.wait_closed()
         self._socket.close()
+        for result in results:
+            if isinstance(result, Exception):
+                raise result
+
+    def _accept(self, reader, client):
+        self._writers.append(client)
+        self._tasks.append(asyncio.create_task(self._serve(reader, client)))
 
     async def _serve(self, reader, client):
-        self._clients.append(client)
         if self.handshake_failure == 'stall':
             with suppress(*DISCONNECTS):
                 await reader.read()
@@ -65,6 +80,7 @@ class Node:
                 await reader.read(65536)
         else:
             server_reader, server = await asyncio.open_connection(host, port)
+            self._writers.append(server)
             await asyncio.gather(
                 self._relay_requests(reader, server),
                 self._relay_answers(server_reader, client),
@@ -100,8 +116,7 @@ async def nodes():
     for node in nodes.values():
         await node.start()
     yield nodes
-    for node in nodes.values():
-        node.close()
+    await asyncio.gather(*(node.close() for node in nodes.values()))
 
 
 def _create_engine(nodes, **options):
