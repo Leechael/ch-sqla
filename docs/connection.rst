@@ -191,19 +191,25 @@ first node in the URL and the other nodes in ``alt_hosts``:
   the next one. The default is 10.
 - ``pool_pre_ping=True`` checks a pooled connection before it is used, and
   replaces it if its node is gone.
-- ``disable_reconnect=True`` makes a statement fail if the connection was lost
-  after the checkout. Without it, the driver silently connects again, maybe to
-  another node, and runs the statement there. Set it in ``connect_args``. It
-  has no effect in the URL.
+- ``disable_reconnect=True`` raises an error if the ping before a statement
+  fails. The driver sends this ping whenever it uses an open connection.
+  Without the option, it silently connects again, maybe to another node, and
+  runs the statement there. Set it in ``connect_args``. It has no effect in
+  the URL.
 
 Limits:
 
-- The nodes are tried in order, and only when a connection is opened. A new
-  connection goes to the first node that answers. An open connection stays on
-  its node, even after an earlier node comes back.
+- The nodes are tried in order, and only when a connection is opened. An open
+  connection stays on its node, even after an earlier node comes back.
+- Any answer from a node ends the attempt. If the first node rejects the login,
+  the next node is not tried.
 - A statement that was sent is never repeated on another node. If the
   connection is lost before the answer arrives, the statement raises an error,
   but the server may still have run it.
+- After an error, the driver may close the connection itself, for example when
+  the server rejects an ``INSERT``. The next statement then opens a new
+  connection, maybe to another node, even with ``disable_reconnect=True``. If
+  your statements depend on the same node, do not go on after an error.
 - Replicas can lag behind. After a switch to another node, a query may miss
   the latest writes.
 - A node that does not answer costs ``connect_timeout`` for every new
