@@ -217,8 +217,11 @@ async def test_null_pool_uses_first_available_node(nodes):
         async with engine.connect() as conn:
             return await _run_statement(conn, nodes)
 
-    assert await run_statement() == ['first']
-    nodes['first'].stop()
-    assert await run_statement() == ['second']
-    await nodes['first'].start()
-    assert await run_statement() == ['first']
+    try:
+        assert await run_statement() == ['first']
+        nodes['first'].stop()
+        assert await run_statement() == ['second']
+        await nodes['first'].start()
+        assert await run_statement() == ['first']
+    finally:
+        await engine.dispose()
