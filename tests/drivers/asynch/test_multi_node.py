@@ -1,5 +1,6 @@
 import asyncio
 import socket
+from contextlib import suppress
 from uuid import uuid4
 
 import pytest
@@ -19,6 +20,10 @@ def _bound_socket(port=0):
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(('127.0.0.1', port))
     return sock
+
+
+# What the relay sees when the driver drops a connection.
+DISCONNECTS = (ConnectionResetError, BrokenPipeError)
 
 
 class Node:
@@ -53,9 +58,11 @@ class Node:
     async def _serve(self, reader, client):
         self._clients.append(client)
         if self.handshake_failure == 'stall':
-            await reader.read()
+            with suppress(*DISCONNECTS):
+                await reader.read()
         elif self.handshake_failure == 'cut':
-            await reader.read(65536)
+            with suppress(*DISCONNECTS):
+                await reader.read(65536)
         else:
             server_reader, server = await asyncio.open_connection(host, port)
             await asyncio.gather(
@@ -68,20 +75,22 @@ class Node:
         return data is not None and data in self.received
 
     async def _relay_requests(self, reader, server):
-        while data := await reader.read(65536):
-            self.received += data
-            if self._has_received(self.stop_while_receiving):
-                self.stop()
-                break
-            server.write(data)
+        with suppress(*DISCONNECTS):
+            while data := await reader.read(65536):
+                self.received += data
+                if self._has_received(self.stop_while_receiving):
+                    self.stop()
+                    break
+                server.write(data)
         server.close()
 
     async def _relay_answers(self, reader, client):
-        while data := await reader.read(65536):
-            if self._has_received(self.stop_before_answering):
-                self.stop()
-                return
-            client.write(data)
+        with suppress(*DISCONNECTS):
+            while data := await reader.read(65536):
+                if self._has_received(self.stop_before_answering):
+                    self.stop()
+                    return
+                client.write(data)
         client.close()
 
 
