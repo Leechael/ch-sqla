@@ -164,7 +164,7 @@ Simple DSN example:
         clickhouse+asynch://host/db
 
 All connection string parameters are proxied to ``asynch``.
-See it's `parameters <https://github.com/long2ice/asynch/blob/dev/asynch/connection.py>`__.
+See its `parameters <https://github.com/Leechael/ch-asyncio/blob/main/asynch/connection.py>`__.
 
 .. _asynch-several-nodes:
 
