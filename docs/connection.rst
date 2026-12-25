@@ -164,4 +164,54 @@ Simple DSN example:
         clickhouse+asynch://host/db
 
 All connection string parameters are proxied to ``asynch``.
-See it's `parameters <https://github.com/long2ice/asynch/blob/dev/asynch/connection.py>`__.
+See its `parameters <https://github.com/Leechael/ch-asyncio/blob/main/asynch/connection.py>`__.
+
+.. _asynch-several-nodes:
+
+Several nodes
+^^^^^^^^^^^^^
+
+One engine can use several ClickHouse nodes that hold the same data. Put the
+first node in the URL and the other nodes in ``alt_hosts``:
+
+.. code-block:: python
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    engine = create_async_engine(
+        "clickhouse+asynch://user:password@node1:9000/db"
+        "?alt_hosts=node2:9000,node3:9000&connect_timeout=3",
+        connect_args={"disable_reconnect": True},
+        pool_pre_ping=True,
+    )
+
+- ``alt_hosts`` is a comma-separated list of ``host:port``. The user, the
+  password, the database and all options are the same for every node.
+- ``connect_timeout`` is how many seconds to wait for one node before trying
+  the next one. The default is 10.
+- ``pool_pre_ping=True`` checks a pooled connection before it is used, and
+  replaces it if its node is gone.
+- ``disable_reconnect=True`` raises an error if the ping before a statement
+  fails. The driver sends this ping whenever it uses an open connection.
+  Without the option, it silently connects again, maybe to another node, and
+  runs the statement there. Set it in ``connect_args``. It has no effect in
+  the URL.
+
+Limits:
+
+- The nodes are tried in order, and only when a connection is opened. An open
+  connection stays on its node, even after an earlier node comes back.
+- If a node rejects the connection, for example because of a wrong password,
+  the next node is not tried.
+- A statement that was sent is never repeated on another node. If the
+  connection is lost before the answer arrives, the statement raises an error,
+  but the server may still have run it.
+- After an error, the driver may close the connection itself, for example when
+  the server rejects an ``INSERT``. The next statement then opens a new
+  connection, maybe to another node, even with ``disable_reconnect=True``. If
+  your statements depend on the same node, do not go on after an error.
+- Replicas can lag behind. After a switch to another node, a query may miss
+  the latest writes.
+- A node that does not answer costs ``connect_timeout`` for every new
+  connection. Replacing a pooled connection to such a node also costs
+  ``sync_request_timeout``, which is 5 seconds by default.

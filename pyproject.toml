@@ -4,7 +4,7 @@ build-backend = "pdm.backend"
 
 [project]
 name = "ch-sqla"
-version = "0.5.0"
+version = "0.5.1"
 description = "Simple ClickHouse SQLAlchemy Dialect"
 readme = "README.rst"
 requires-python = ">=3.9,<4"
@@ -40,7 +40,7 @@ dependencies = [
     "SQLAlchemy>=2.0.0,<2.1.0",
     "requests",
     "clickhouse-driver>=0.1.2",
-    "ch-asyncio>=0.5.0",
+    "ch-asyncio>=0.5.1",
 ]
 
 [project.optional-dependencies]

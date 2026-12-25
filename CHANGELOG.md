@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-25
+### Added
+- [asynch] Document how one engine uses several ClickHouse nodes through `alt_hosts`, and what the limits are. New tests cover this together with the connection pool.
+
+### Fixed
+- [asynch] Require [ch-asyncio](https://github.com/Leechael/ch-asyncio) 0.5.1 or newer. The driver now tries the next address when a node closes the connection during the handshake. When the connection is lost while a statement is sent or waits for its answer, SQLAlchemy now sees a disconnect and drops the connection.
+
 ## [0.5.0] - 2026-12-10
 ### Added
 - [Alembic] Apply ordered column and index actions in a single `ALTER TABLE`, including guarded column changes and index materialization.
