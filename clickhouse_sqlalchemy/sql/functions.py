@@ -5,7 +5,8 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql import coercions, roles
 from sqlalchemy.sql.elements import ColumnElement
-from sqlalchemy.sql.functions import GenericFunction
+from sqlalchemy import func, literal_column
+from sqlalchemy.sql.functions import Function, GenericFunction
 
 from clickhouse_sqlalchemy import types
 
@@ -59,3 +60,13 @@ class quantileIf(quantile[_T]):
 def compile_quantile(element, compiler, **kwargs):
     args_str = compiler.function_argspec(element, **kwargs)
     return f'{element.name}({element.level}){args_str}'
+
+
+def tuple_element(
+    expr: _ColumnExpressionArgument[Any],
+    index: int,
+) -> Function[Any]:
+    """Return ``tupleElement(expr, index)`` for a 1-based tuple index."""
+    if isinstance(index, bool) or not isinstance(index, int) or index < 1:
+        raise ValueError('tuple_element index must be an integer >= 1')
+    return func.tupleElement(expr, literal_column(str(index)))

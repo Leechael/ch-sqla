@@ -90,6 +90,9 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
             self.process(func.clauses.clauses[2], **kw)
         )
 
+    def visit_clickhouse_interval(self, element, **kw):
+        return f'INTERVAL {self.process(element.value, **kw)} {element.unit}'
+
     def visit_with_fill(self, element, **kw):
         text = self.process(element.element, **kw) + ' WITH FILL'
         for keyword, value in (

@@ -23,6 +23,7 @@ def _compile_state_factory(orig_compile_state_factory, query, statement,
     new_stmt._with_rollup = query._with_rollup
     new_stmt._with_totals = query._with_totals
     new_stmt._array_join = query._array_join
+    new_stmt._settings = query._settings
     return rv
 
 
@@ -34,6 +35,7 @@ class Query(BaseQuery):
     _sample = None
     _limit_by = None
     _array_join = None
+    _settings = None
 
     def _statement_20(self, *args, **kwargs):
         statement = super(Query, self)._statement_20(*args, **kwargs)
@@ -45,15 +47,20 @@ class Query(BaseQuery):
             or self._with_cube
             or self._with_rollup
             or self._with_totals
+            or self._settings
         ):
-            # Use the uncacheable CH SELECT only for these modifiers. The
-            # standard cache key would be identical to the unmodified query.
+            # Preserve all ClickHouse-specific modifiers on the CH SELECT.
             modified = Select()
             modified.__dict__.update(
                 statement.__dict__,
+                _with_cube=self._with_cube,
+                _with_rollup=self._with_rollup,
+                _with_totals=self._with_totals,
                 _final_clause=self._final,
                 _sample_clause=sample_clause(self._sample),
                 _limit_by_clause=self._limit_by,
+                _array_join=self._array_join,
+                _settings=self._settings,
             )
             statement = modified
 
@@ -68,7 +75,7 @@ class Query(BaseQuery):
         # The wrapped query already carries these clauses in its own SELECT.
         for attr in (
             "_with_cube", "_with_rollup", "_with_totals", "_final",
-            "_sample", "_limit_by", "_array_join",
+            "_sample", "_limit_by", "_array_join", "_settings",
         ):
             query.__dict__.pop(attr, None)
         return query
@@ -175,6 +182,15 @@ class Query(BaseQuery):
     @_generative
     def limit_by(self, by_clauses, limit, offset=None):
         self._limit_by = LimitByClause(by_clauses, limit, offset)
+        return self
+
+    @_generative
+    def settings(self, **settings):
+        if not settings:
+            return self
+        merged = dict(self._settings) if self._settings else {}
+        merged.update(settings)
+        self._settings = merged
         return self
 
     def join(self, target, onclause=None, **kwargs):

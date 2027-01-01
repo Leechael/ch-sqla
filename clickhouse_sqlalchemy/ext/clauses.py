@@ -1,4 +1,8 @@
-from sqlalchemy import exc
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import exc, literal_column
 from sqlalchemy.sql import coercions, roles, sqltypes, type_api
 from sqlalchemy.sql.elements import (
     BindParameter,
@@ -9,6 +13,8 @@ from sqlalchemy.sql.elements import (
 )
 from sqlalchemy.sql.util import _offset_or_limit_clause
 from sqlalchemy.sql.visitors import InternalTraversal, Visitable
+
+from .. import types
 
 
 class SampleParam(BindParameter):
@@ -111,3 +117,57 @@ class ArrayJoin(ClauseList):
 
 class LeftArrayJoin(ClauseList):
     __visit_name__ = 'left_array_join'
+
+
+_INTERVAL_UNIT_TYPES = {
+    'NANOSECOND': types.IntervalNanosecond,
+    'MICROSECOND': types.IntervalMicrosecond,
+    'MILLISECOND': types.IntervalMillisecond,
+    'SECOND': types.IntervalSecond,
+    'MINUTE': types.IntervalMinute,
+    'HOUR': types.IntervalHour,
+    'DAY': types.IntervalDay,
+    'WEEK': types.IntervalWeek,
+    'MONTH': types.IntervalMonth,
+    'QUARTER': types.IntervalQuarter,
+    'YEAR': types.IntervalYear,
+}
+
+INTERVAL_UNITS = frozenset(_INTERVAL_UNIT_TYPES)
+
+
+class Interval(ColumnElement[Any]):
+    """Represent a ClickHouse ``INTERVAL <value> <UNIT>`` expression."""
+
+    __visit_name__ = 'clickhouse_interval'
+    _traverse_internals = [
+        ('value', InternalTraversal.dp_clauseelement),
+        ('unit', InternalTraversal.dp_string),
+    ]
+
+    def __init__(self, value: Any, unit: str) -> None:
+        if not isinstance(unit, str):
+            raise ValueError(f'Invalid ClickHouse interval unit: {unit!r}')
+        normalized_unit = unit.strip().upper()
+        unit_type = _INTERVAL_UNIT_TYPES.get(normalized_unit)
+        if unit_type is None:
+            allowed = ', '.join(sorted(INTERVAL_UNITS))
+            raise ValueError(
+                f'Invalid ClickHouse interval unit {unit!r}. '
+                f'Expected one of: {allowed}'
+            )
+        if isinstance(value, bool):
+            raise ValueError(
+                'Interval value must be an integer or SQL expression'
+            )
+        if isinstance(value, int):
+            self.value: ColumnElement[Any] = literal_column(str(value))
+        else:
+            self.value = coercions.expect(roles.ExpressionElementRole, value)
+        self.unit = normalized_unit
+        self.type = unit_type()
+
+
+def interval(value: Any, unit: str) -> Interval:
+    """Create a ClickHouse ``INTERVAL <value> <UNIT>`` expression."""
+    return Interval(value, unit)

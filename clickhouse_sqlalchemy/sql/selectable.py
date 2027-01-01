@@ -24,6 +24,7 @@ class Select(StandardSelect):
     _sample_clause = None
     _limit_by_clause = None
     _array_join = None
+    _settings = None
 
     @staticmethod
     def _compile_state_factory(statement, *args, **kwargs):
@@ -45,6 +46,7 @@ class Select(StandardSelect):
             target._sample_clause = statement._sample_clause
             target._limit_by_clause = statement._limit_by_clause
             target._array_join = statement._array_join
+            target._settings = statement._settings
         return state
 
     def _gen_cache_key(self, anon_map, bindparams):
@@ -104,6 +106,15 @@ class Select(StandardSelect):
     @_generative
     def left_array_join(self, *columns):
         self._add_array_join(columns, left=True)
+        return self
+
+    @_generative
+    def settings(self, **settings):
+        if not settings:
+            return self
+        merged = dict(self._settings) if self._settings else {}
+        merged.update(settings)
+        self._settings = merged
         return self
 
     def join(self, right, onclause=None, isouter=False, full=False, type=None,

@@ -171,14 +171,26 @@ class ClickHouseExecutionContextBase(default.DefaultExecutionContext):
         if not isinstance(statement, elements.ClauseElement):
             statement = getattr(compiled, 'statement', None)
 
+        updates = {}
+
+        stmt_settings = getattr(invoked_statement, '_settings', None)
+        if not stmt_settings and compiled is not None:
+            stmt_settings = getattr(
+                getattr(compiled, 'statement', None), '_settings', None
+            )
+        if stmt_settings:
+            explicit_settings = execution_options.get('settings') or {}
+            updates['settings'] = {**stmt_settings, **explicit_settings}
+
         explicit_ext = execution_options.get('external_tables')
         collected_ext = collect_external_tables(
             statement, existing=explicit_ext,
         )
-        if not collected_ext and explicit_ext is None:
-            return execution_options
+        if collected_ext or explicit_ext is not None:
+            updates['external_tables'] = collected_ext
 
-        updates = {'external_tables': collected_ext}
+        if not updates:
+            return execution_options
         if hasattr(execution_options, 'union'):
             return execution_options.union(updates)
         return {**execution_options, **updates}
