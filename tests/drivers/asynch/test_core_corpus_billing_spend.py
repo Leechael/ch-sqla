@@ -15,7 +15,6 @@ from sqlalchemy import (
     cast,
     exists,
     func,
-    insert,
     literal,
     literal_column,
     null,
@@ -30,7 +29,9 @@ from clickhouse_sqlalchemy import (
     external_table,
     in_external,
     not_in_external,
+    insert,
     select,
+    union_all,
     tuple_element,
     types as ch_types,
 )
@@ -760,7 +761,6 @@ async def test_billing_queries_repair_and_gap_detection():
                     func.toStartOfHour(usage.c.billing_start),
                     [t0, t1],
                     name='dup_hours',
-                    type_=ch_types.DateTime,
                 ),
             )
             assert len((await conn.execute(q_dup_multi)).fetchall()) >= 5
@@ -777,11 +777,6 @@ async def test_billing_queries_repair_and_gap_detection():
                     ),
                     [('inst-a', 'compute', t0), ('inst-b', 'disk', t1)],
                     name='dup_tuple',
-                    type_=(
-                        ch_types.String,
-                        ch_types.String,
-                        ch_types.DateTime,
-                    ),
                 )
             )
             assert len((await conn.execute(q_dup_tuple)).fetchall()) >= 2
@@ -1754,7 +1749,7 @@ async def test_payment_webhooks_and_admission_resets():
                 actor_user_id=bindparam('actor_user_id'),
             )
             await conn.execute(
-                q_wh_ins,
+                q_wh_ins.settings(async_insert=1, wait_for_async_insert=1),
                 {
                     'id': 'evt_fn_ins',
                     'type': 'charge.succeeded',
@@ -1762,12 +1757,6 @@ async def test_payment_webhooks_and_admission_resets():
                     'payload': '{}',
                     'related_user_id': 101,
                     'actor_user_id': 101,
-                },
-                execution_options={
-                    'settings': {
-                        'async_insert': 1,
-                        'wait_for_async_insert': 1,
-                    }
                 },
             )
 
@@ -2327,7 +2316,6 @@ async def test_payment_webhooks_and_admission_resets():
                                     ),
                                     ['pi_1'],
                                     name='ws_pi_ids',
-                                    type_=ch_types.String,
                                 ),
                                 func.JSONExtractString(
                                     wh.c.payload, 'data', 'object', 'charge'

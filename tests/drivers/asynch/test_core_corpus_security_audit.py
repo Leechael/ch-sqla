@@ -13,13 +13,10 @@ from sqlalchemy import (
     cast,
     distinct,
     func,
-    insert,
     literal,
     literal_column,
     or_,
     tuple_,
-    union_all,
-    update,
 )
 
 from clickhouse_sqlalchemy import (
@@ -28,7 +25,11 @@ from clickhouse_sqlalchemy import (
     engines,
     external_table,
     in_external,
+    delete,
+    insert,
     select,
+    union_all,
+    update,
     types as ch_types,
 )
 from tests.drivers.asynch._core_query_helpers import (
@@ -1616,8 +1617,7 @@ async def test_audit_events_dedup_lambda_and_collapse():
                         payload['event_id']
                     )
                 await conn.execute(
-                    insert(events).values(**payload),
-                    execution_options={'settings': insert_settings},
+                    insert(events).values(**payload).settings(**insert_settings)
                 )
 
         cols = [
@@ -1699,6 +1699,7 @@ async def test_audit_events_dedup_lambda_and_collapse():
             inner = (
                 select(
                     *cols,
+                    events.c.team_id,
                     func.count()
                     .over(partition_by=group_key)
                     .label('occurrences'),
@@ -2391,12 +2392,8 @@ async def test_security_6table_union_all_timeline():
                 )
             )
 
-        empty_str_arr = cast(
-            literal_column('[]'), ch_types.Array(ch_types.String)
-        )
-        empty_u16_arr = cast(
-            literal_column('[]'), ch_types.Array(ch_types.UInt16)
-        )
+        empty_str_arr = func.emptyArrayString()
+        empty_u16_arr = func.emptyArrayUInt16()
         null_u64 = cast(literal(None), ch_types.Nullable(ch_types.UInt64))
         null_str = cast(literal(None), ch_types.Nullable(ch_types.String))
         before_dt64 = func.toDateTime64(bindparam('before_iso'), 3)
@@ -2917,9 +2914,7 @@ async def test_security_registrations_anomalies_and_activity_explorer():
                     activity.c.ip_address.label('ip_to'),
                     lag_ip.label('ip_from'),
                     activity.c.request_time.label('jump_at'),
-                    func.dateDiff(
-                        'minute', lag_time, activity.c.request_time
-                    ).label('elapsed_minutes'),
+                    lag_time.label('prev_time'),
                 )
                 .where(
                     activity.c.request_time >= bindparam('since'),
@@ -2928,20 +2923,23 @@ async def test_security_registrations_anomalies_and_activity_explorer():
                 )
                 .subquery('geo')
             )
+            elapsed_minutes = func.dateDiff(
+                'minute', geo_sub.c.prev_time, geo_sub.c.jump_at
+            )
             q_geo = (
                 select(
                     geo_sub.c.user_id,
                     geo_sub.c.country_from,
                     geo_sub.c.country_to,
                     geo_sub.c.jump_at,
-                    geo_sub.c.elapsed_minutes,
+                    elapsed_minutes.label('elapsed_minutes'),
                 )
                 .where(
                     geo_sub.c.country_from != '',
                     geo_sub.c.country_from != geo_sub.c.country_to,
                     geo_sub.c.ip_from != '',
                     geo_sub.c.ip_from != geo_sub.c.ip_to,
-                    geo_sub.c.elapsed_minutes <= bindparam('max_minutes'),
+                    elapsed_minutes <= bindparam('max_minutes'),
                 )
                 .order_by(geo_sub.c.jump_at.desc())
                 .limit(200)

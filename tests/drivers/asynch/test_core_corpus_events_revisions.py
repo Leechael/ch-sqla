@@ -12,13 +12,11 @@ from sqlalchemy import (
     cast,
     exc,
     func,
-    insert,
     literal,
     not_,
     or_,
     tuple_,
     union_all,
-    update,
 )
 
 from clickhouse_sqlalchemy import (
@@ -28,7 +26,10 @@ from clickhouse_sqlalchemy import (
     external_table,
     in_external,
     interval,
+    delete,
+    insert,
     select,
+    update,
     tuple_element,
     types as ch_types,
 )
@@ -600,7 +601,6 @@ async def test_corpus_revisions_repository_full():
                                 '',
                             ),
                             ['aabb'],
-                            type_=ch_types.String,
                         ),
                     )
                     .group_by(norm_hash)
@@ -2234,7 +2234,8 @@ async def test_corpus_sync_checks_monitoring_and_uptime():
             if await _has_function(conn, 'generateSnowflakeID'):
                 # Single-row inline expression INSERT succeeds.
                 await conn.execute(
-                    insert(sc).values(
+                    insert(sc)
+                    .values(
                         snowflake_id=func.generateSnowflakeID(),
                         worker_id=42,
                         sync_time=now - timedelta(minutes=1),
@@ -2242,47 +2243,47 @@ async def test_corpus_sync_checks_monitoring_and_uptime():
                         error_message=None,
                         duration_ms=80,
                         worker_version='1.2.3',
-                    ),
-                    execution_options={
-                        'settings': {
-                            'async_insert': 1,
-                            'wait_for_async_insert': 1,
-                        }
-                    },
+                    )
+                    .settings(async_insert=1, wait_for_async_insert=1)
                 )
-                # Documented gap: batch INSERT with inline SQL expression
-                # raises NotImplementedError on native/asynch drivers.
-                batch_stmt = insert(sc).values(
-                    snowflake_id=func.generateSnowflakeID(),
-                    worker_id=bindparam('worker_id'),
-                    sync_time=bindparam('sync_time'),
-                    success=bindparam('success'),
-                    error_message=bindparam('error_message'),
-                    duration_ms=bindparam('duration_ms'),
-                    worker_version=bindparam('worker_version'),
-                )
-                with pytest.raises(NotImplementedError):
-                    await conn.execute(
-                        batch_stmt,
+                # Multi-row INSERT with inline SQL expressions via .values([...])
+                # and chained .settings(...) succeeds on ClickHouse asynch.
+                batch_stmt = (
+                    insert(sc)
+                    .values(
                         [
                             {
+                                'snowflake_id': func.generateSnowflakeID(),
                                 'worker_id': 42,
-                                'sync_time': now,
+                                'sync_time': now + timedelta(seconds=1),
                                 'success': 1,
                                 'error_message': None,
                                 'duration_ms': 50,
                                 'worker_version': '1.2.3',
                             },
                             {
+                                'snowflake_id': func.generateSnowflakeID(),
                                 'worker_id': 42,
-                                'sync_time': now,
+                                'sync_time': now + timedelta(seconds=2),
                                 'success': 1,
                                 'error_message': None,
                                 'duration_ms': 60,
                                 'worker_version': '1.2.3',
                             },
-                        ],
+                        ]
                     )
+                    .settings(async_insert=1, wait_for_async_insert=1)
+                )
+                await conn.execute(batch_stmt)
+                batch_rows = (
+                    await conn.execute(
+                        select(sc.c.snowflake_id, sc.c.duration_ms)
+                        .where(sc.c.sync_time > now)
+                        .order_by(sc.c.duration_ms)
+                    )
+                ).fetchall()
+                assert [r.duration_ms for r in batch_rows] == [50, 60]
+                assert all(r.snowflake_id > 0 for r in batch_rows)
 
         async with engine.connect() as conn:
             window = sc.c.sync_time >= func.now() - interval(
