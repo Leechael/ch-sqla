@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Optional, Sequence, TypeVar
+
 from sqlalchemy.sql.base import _generative
 from sqlalchemy.sql.selectable import (
     Select as StandardSelect,
@@ -12,6 +16,14 @@ from ..ext.clauses import (
     sample_clause,
 )
 
+if TYPE_CHECKING:
+    from sqlalchemy.sql._typing import (
+        _ColumnExpressionArgument,
+        _FromClauseArgument,
+        _OnClauseArgument,
+    )
+
+_Self = TypeVar('_Self', bound='Select[Any]')
 
 __all__ = ('Select', 'select')
 
@@ -61,61 +73,77 @@ class Select(StandardSelect):
         return state
 
     @_generative
-    def with_cube(self):
+    def with_cube(self: _Self) -> _Self:
         self._with_cube = True
         return self
 
     @_generative
-    def with_rollup(self):
+    def with_rollup(self: _Self) -> _Self:
         self._with_rollup = True
         return self
 
     @_generative
-    def with_totals(self):
+    def with_totals(self: _Self) -> _Self:
         self._with_totals = True
         return self
 
     @_generative
-    def final(self):
+    def final(self: _Self) -> _Self:
         self._final_clause = True
         return self
 
     @_generative
-    def sample(self, sample):
+    def sample(self: _Self, sample: Any) -> _Self:
         self._sample_clause = sample_clause(sample)
         return self
 
-    def prewhere(self, *criteria):
+    def prewhere(
+        self: _Self, *criteria: _ColumnExpressionArgument[bool]
+    ) -> _Self:
         """Return a new SELECT with PREWHERE filters joined by AND."""
         return self.where(*(_Prewhere(criterion) for criterion in criteria))
 
     @property
-    def whereclause(self):
+    def whereclause(self) -> Optional[Any]:
         """Return the WHERE and PREWHERE predicates as a reusable filter."""
         return _Prewhere._whereclause(self._where_criteria)
 
     @_generative
-    def limit_by(self, by_clauses, limit, offset=None):
+    def limit_by(
+        self: _Self,
+        by_clauses: Sequence[_ColumnExpressionArgument[Any]],
+        limit: Any,
+        offset: Any = None,
+    ) -> _Self:
         self._limit_by_clause = LimitByClause(by_clauses, limit, offset)
         return self
 
-    def _add_array_join(self, columns, left):
+    def _add_array_join(
+        self, columns: Sequence[Any], left: bool
+    ) -> None:
         join_type = ArrayJoin if not left else LeftArrayJoin
         self._array_join = join_type(*columns)
 
     @_generative
-    def array_join(self, *columns, **kwargs):
+    def array_join(
+        self: _Self,
+        *columns: _ColumnExpressionArgument[Any],
+        **kwargs: Any,
+    ) -> _Self:
         left = kwargs.get("left", False)
         self._add_array_join(columns, left=left)
         return self
 
     @_generative
-    def left_array_join(self, *columns):
+    def left_array_join(
+        self: _Self,
+        *columns: _ColumnExpressionArgument[Any],
+    ) -> _Self:
         self._add_array_join(columns, left=True)
         return self
 
     @_generative
-    def settings(self, **settings):
+    def settings(self: _Self, **settings: Any) -> _Self:
         if not settings:
             return self
         merged = dict(self._settings) if self._settings else {}
@@ -123,8 +151,16 @@ class Select(StandardSelect):
         self._settings = merged
         return self
 
-    def join(self, right, onclause=None, isouter=False, full=False, type=None,
-             strictness=None, distribution=None):
+    def join(
+        self: _Self,
+        right: _FromClauseArgument,
+        onclause: Optional[_OnClauseArgument] = None,
+        isouter: bool = False,
+        full: bool = False,
+        type: Optional[str] = None,
+        strictness: Optional[str] = None,
+        distribution: Optional[str] = None,
+    ) -> _Self:
         flags = tuple({
             'full': full,
             'type': type,

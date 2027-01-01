@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable, Optional
 
 from sqlalchemy import exc, literal_column
 from sqlalchemy.sql import coercions, roles, sqltypes, type_api
@@ -97,7 +97,14 @@ class WithFill(_label_reference):
         ('step', InternalTraversal.dp_clauseelement),
     ]
 
-    def __init__(self, element, *, from_=None, to=None, step=None):
+    def __init__(
+        self,
+        element: Any,
+        *,
+        from_: Optional[Any] = None,
+        to: Optional[Any] = None,
+        step: Optional[Any] = None,
+    ) -> None:
         super().__init__(coercions.expect(roles.OrderByRole, element))
         self.from_, self.to, self.step = (
             coercions.expect(roles.ExpressionElementRole, value)
@@ -112,7 +119,7 @@ class Lambda(ColumnElement):
     __visit_name__ = 'lambda'
     inherit_cache = False
 
-    def __init__(self, func):
+    def __init__(self, func: Callable[..., Any]) -> None:
         if not callable(func):
             raise exc.ArgumentError('func must be callable')
 
