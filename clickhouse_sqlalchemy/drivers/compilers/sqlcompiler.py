@@ -11,6 +11,7 @@ import clickhouse_sqlalchemy.sql.functions  # noqa:F401
 
 from ... import types
 from ...ext.clauses import _Prewhere
+from ...sql.external import _check_expanding_param_value
 
 
 class ClickHouseSQLCompiler(compiler.SQLCompiler):
@@ -505,6 +506,17 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
         self.stack.pop(-1)
 
         return text
+
+    def _literal_execute_expanding_parameter_literal_binds(
+        self, parameter, values, bind_expression_template=None
+    ):
+        limit = getattr(self.dialect, 'max_expanding_in_size', None)
+        if limit is not None:
+            _check_expanding_param_value(parameter.key, values, limit)
+        return super()._literal_execute_expanding_parameter_literal_binds(
+            parameter, values,
+            bind_expression_template=bind_expression_template,
+        )
 
     def render_literal_value(self, value, type_):
         if value is None:

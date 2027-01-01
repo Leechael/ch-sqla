@@ -28,6 +28,11 @@ from .util import (
 )
 from .. import types
 from ..exceptions import DatabaseException
+from ..sql.external import (
+    _check_expanding_param_value,
+    _validate_max_expanding_in_size,
+    collect_external_tables,
+)
 
 # Column specifications
 colspecs = {}
@@ -139,6 +144,13 @@ class ClickHouseExecutionContextBase(default.DefaultExecutionContext):
         **kwargs,
     ):
         cls._validate_nested_insert_parameter_groups(compiled, parameters)
+        execution_options = cls._apply_clickhouse_execution_options(
+            execution_options, invoked_statement, compiled,
+        )
+        cls._validate_expanding_in_size(
+            dialect, execution_options, compiled, parameters,
+            extracted_parameters,
+        )
         if (
             'param_dict' not in
             default.DefaultExecutionContext._init_compiled.__code__.co_varnames
@@ -150,6 +162,66 @@ class ClickHouseExecutionContextBase(default.DefaultExecutionContext):
             cache_hit=cache_hit,
             **kwargs
         )
+
+    @staticmethod
+    def _apply_clickhouse_execution_options(
+        execution_options, invoked_statement, compiled,
+    ):
+        statement = invoked_statement
+        if not isinstance(statement, elements.ClauseElement):
+            statement = getattr(compiled, 'statement', None)
+
+        explicit_ext = execution_options.get('external_tables')
+        collected_ext = collect_external_tables(
+            statement, existing=explicit_ext,
+        )
+        if not collected_ext and explicit_ext is None:
+            return execution_options
+
+        updates = {'external_tables': collected_ext}
+        if hasattr(execution_options, 'union'):
+            return execution_options.union(updates)
+        return {**execution_options, **updates}
+
+    @staticmethod
+    def _validate_expanding_in_size(
+        dialect, execution_options, compiled, parameters,
+        extracted_parameters,
+    ):
+        if 'max_expanding_in_size' in execution_options:
+            limit = _validate_max_expanding_in_size(
+                execution_options['max_expanding_in_size']
+            )
+        else:
+            limit = getattr(dialect, 'max_expanding_in_size', None)
+
+        if limit is None:
+            return
+
+        post_compile_params = getattr(compiled, 'post_compile_params', None)
+        if not post_compile_params:
+            return
+
+        if parameters and len(parameters) > 1:
+            return
+
+        raw_params = parameters[0] if parameters else None
+        params_map = compiled.construct_params(
+            raw_params,
+            escape_names=False,
+            extracted_parameters=extracted_parameters,
+        )
+        for bind in post_compile_params:
+            if not bind.expanding:
+                continue
+            escaped_name = compiled.bind_names.get(bind)
+            if escaped_name in params_map:
+                value = params_map[escaped_name]
+            else:
+                value = params_map.get(bind.key)
+            _check_expanding_param_value(
+                escaped_name or bind.key, value, limit,
+            )
 
     @staticmethod
     def _validate_nested_insert_parameter_groups(compiled, parameters):
@@ -268,6 +340,7 @@ class ClickHouseDialect(default.DefaultDialect):
     supports_table_comment_reflection = True
 
     engine_reflection = True  # Disables engine reflection from URL.
+    max_expanding_in_size = None
 
     max_identifier_length = 127
     default_paramstyle = 'pyformat'
@@ -305,11 +378,15 @@ class ClickHouseDialect(default.DefaultDialect):
         self,
         json_serializer=None,
         json_deserializer=None,
+        max_expanding_in_size=None,
         **kwargs,
     ):
         default.DefaultDialect.__init__(self, **kwargs)
         self._json_deserializer = json_deserializer
         self._json_serializer = json_serializer
+        self.max_expanding_in_size = _validate_max_expanding_in_size(
+            max_expanding_in_size
+        )
         self._flatten_nested_settings = weakref.WeakKeyDictionary()
         self._warned_flatten_nested_tracking_unavailable = False
 
