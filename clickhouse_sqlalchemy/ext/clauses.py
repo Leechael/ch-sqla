@@ -4,9 +4,11 @@ from typing import Any
 
 from sqlalchemy import exc, literal_column
 from sqlalchemy.sql import coercions, roles, sqltypes, type_api
+from sqlalchemy.sql.cache_key import NO_CACHE
 from sqlalchemy.sql.elements import (
     BindParameter,
     BooleanClauseList,
+    ClauseElement,
     ColumnElement,
     ClauseList,
     _label_reference,
@@ -18,7 +20,7 @@ from .. import types
 
 
 class SampleParam(BindParameter):
-    pass
+    inherit_cache = True
 
 
 def sample_clause(element):
@@ -38,7 +40,13 @@ def sample_clause(element):
         return SampleParam(None, element, unique=True)
 
 
-class LimitByClause:
+class LimitByClause(ClauseElement):
+    __visit_name__ = 'limit_by'
+    _traverse_internals = [
+        ('by_clauses', InternalTraversal.dp_clauseelement),
+        ('limit', InternalTraversal.dp_clauseelement),
+        ('offset', InternalTraversal.dp_clauseelement),
+    ]
 
     def __init__(self, by_clauses, limit, offset):
         self.by_clauses = ClauseList(
@@ -102,6 +110,7 @@ class Lambda(ColumnElement):
     """Represent a lambda function, ``Lambda(lambda x: 2 * x)``."""
 
     __visit_name__ = 'lambda'
+    inherit_cache = False
 
     def __init__(self, func):
         if not callable(func):
@@ -110,13 +119,20 @@ class Lambda(ColumnElement):
         self.type = type_api.NULLTYPE
         self.func = func
 
+    def _gen_cache_key(self, anon_map, bindparams):
+        # Distinct Python callables cannot safely share a compiled cache key.
+        anon_map[NO_CACHE] = True
+        return None
+
 
 class ArrayJoin(ClauseList):
     __visit_name__ = 'array_join'
+    inherit_cache = True
 
 
 class LeftArrayJoin(ClauseList):
     __visit_name__ = 'left_array_join'
+    inherit_cache = True
 
 
 _INTERVAL_UNIT_TYPES = {

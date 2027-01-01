@@ -54,6 +54,10 @@ class CountTestCaseBase(CompilationTestCase):
             self._query_count_statement(plain)._generate_cache_key()
         )
 
+        plain_key = plain.statement._generate_cache_key()
+        plain_count_key = self._query_count_statement(plain)._generate_cache_key()
+        seen_keys = {plain_key.key}
+        seen_count_keys = {plain_count_key.key}
         for query, clause in (
             (plain.with_cube(), 'WITH CUBE'),
             (plain.with_rollup(), 'WITH ROLLUP'),
@@ -67,8 +71,14 @@ class CountTestCaseBase(CompilationTestCase):
                     '(SELECT t1.x AS t1_x FROM t1 GROUP BY t1.x '
                     f'{clause}) AS anon_1'
                 )
-                self.assertIsNone(count._generate_cache_key())
-                self.assertIsNone(query.statement._generate_cache_key())
+                count_key = count._generate_cache_key()
+                stmt_key = query.statement._generate_cache_key()
+                self.assertIsNotNone(count_key)
+                self.assertIsNotNone(stmt_key)
+                self.assertNotIn(count_key.key, seen_count_keys)
+                self.assertNotIn(stmt_key.key, seen_keys)
+                seen_count_keys.add(count_key.key)
+                seen_keys.add(stmt_key.key)
 
     def test_query_count_keeps_sample_and_array_join_in_subquery(self):
         x = self.table.c.x
@@ -128,4 +138,4 @@ class QueryCountExecutionTestCase(TestCase):
                     for name in order:
                         query, expected = queries[name]
                         self.assertEqual(query.count(), expected)
-                    self.assertEqual(len(cache), 1)
+                    self.assertEqual(len(cache), 3)

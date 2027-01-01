@@ -1,8 +1,8 @@
 from sqlalchemy.sql.base import _generative
-from sqlalchemy.sql.cache_key import NO_CACHE
 from sqlalchemy.sql.selectable import (
     Select as StandardSelect,
 )
+from sqlalchemy.sql.visitors import InternalTraversal
 
 from ..ext.clauses import (
     ArrayJoin,
@@ -26,6 +26,17 @@ class Select(StandardSelect):
     _array_join = None
     _settings = None
 
+    _traverse_internals = StandardSelect._traverse_internals + [
+        ('_with_cube', InternalTraversal.dp_boolean),
+        ('_with_rollup', InternalTraversal.dp_boolean),
+        ('_with_totals', InternalTraversal.dp_boolean),
+        ('_final_clause', InternalTraversal.dp_plain_obj),
+        ('_sample_clause', InternalTraversal.dp_clauseelement),
+        ('_limit_by_clause', InternalTraversal.dp_clauseelement),
+        ('_array_join', InternalTraversal.dp_clauseelement),
+        ('_settings', InternalTraversal.dp_plain_dict),
+    ]
+
     @staticmethod
     def _compile_state_factory(statement, *args, **kwargs):
         state = StandardSelect._compile_state_factory(
@@ -48,11 +59,6 @@ class Select(StandardSelect):
             target._array_join = statement._array_join
             target._settings = statement._settings
         return state
-
-    def _gen_cache_key(self, anon_map, bindparams):
-        # The standard cache traversal omits the ClickHouse-specific clauses.
-        anon_map[NO_CACHE] = True
-        return None
 
     @_generative
     def with_cube(self):
