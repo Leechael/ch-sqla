@@ -1683,29 +1683,35 @@ async def test_audit_events_dedup_lambda_and_collapse():
             ).fetchall()
             assert [str(r.event_id) for r in raw_rows] == [_uuid(2), _uuid(1)]
 
-            # Collapsed denials: count() OVER + LIMIT 1 BY
+            # Collapsed denials: filter team_id in a CTE before count() OVER +
+            # LIMIT 1 BY to avoid CH 23.8 old-analyzer column pruning (Code 10).
+            filtered = (
+                select(*cols)
+                .where(events.c.team_id == bindparam('team_id'))
+                .cte('filtered_audit')
+            )
             group_key = func.if_(
-                events.c.action.in_(_DENIAL_ACTIONS),
+                filtered.c.action.in_(_DENIAL_ACTIONS),
                 func.concat(
                     'denial|',
-                    func.toString(func.ifNull(events.c.credential_id, 0)),
+                    func.toString(func.ifNull(filtered.c.credential_id, 0)),
                     '|',
-                    events.c.action,
+                    filtered.c.action,
                     '|',
-                    events.c.target_id,
+                    filtered.c.target_id,
                 ),
-                func.concat('event|', func.toString(events.c.event_id)),
+                func.concat('event|', func.toString(filtered.c.event_id)),
             )
             inner = (
                 select(
-                    *cols,
-                    events.c.team_id,
+                    *[filtered.c[c.name] for c in cols],
                     func.count()
                     .over(partition_by=group_key)
                     .label('occurrences'),
                 )
-                .where(events.c.team_id == bindparam('team_id'))
-                .order_by(events.c.event_time.desc(), events.c.event_id.desc())
+                .order_by(
+                    filtered.c.event_time.desc(), filtered.c.event_id.desc()
+                )
                 .limit_by([group_key], limit=1)
                 .subquery('collapsed')
             )
