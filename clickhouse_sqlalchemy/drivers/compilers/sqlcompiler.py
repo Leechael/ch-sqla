@@ -147,7 +147,10 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
         if keywords:
             raise exc.CompileError('Lambdas with **kwargs are not supported')
 
-        text = ', '.join(spec.args) + ' -> '
+        if len(spec.args) == 1:
+            text = f'{spec.args[0]} -> '
+        else:
+            text = f'({", ".join(spec.args)}) -> '
 
         args = [literal_column(arg) for arg in spec.args]
         text += self.process(func(*args), **kw)

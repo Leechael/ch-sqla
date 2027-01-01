@@ -1,4 +1,4 @@
-from sqlalchemy import exc
+from sqlalchemy import exc, literal
 
 from clickhouse_sqlalchemy.ext.clauses import Lambda
 from tests.testcase import BaseTestCase
@@ -40,4 +40,21 @@ class LabmdaTestCase(BaseTestCase):
         self.assertEqual(
             self.compile(Lambda(mul), literal_binds=True),
             'x -> x * 2'
+        )
+
+        self.assertEqual(
+            self.compile(Lambda(lambda: literal(42)), literal_binds=True),
+            '() -> 42'
+        )
+
+        self.assertEqual(
+            self.compile(Lambda(lambda x, y: x + y), literal_binds=True),
+            '(x, y) -> x + y'
+        )
+
+        self.assertEqual(
+            self.compile(
+                Lambda(lambda x, y, z: x + y + z), literal_binds=True
+            ),
+            '(x, y, z) -> x + y + z'
         )
