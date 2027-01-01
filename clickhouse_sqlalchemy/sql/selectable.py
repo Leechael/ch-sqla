@@ -4,7 +4,9 @@ from typing import TYPE_CHECKING, Any, Optional, Sequence, TypeVar
 
 from sqlalchemy.sql.base import _generative
 from sqlalchemy.sql.selectable import (
+    CompoundSelect as StandardCompoundSelect,
     Select as StandardSelect,
+    _CompoundSelectKeyword,
 )
 from sqlalchemy.sql.visitors import InternalTraversal
 
@@ -23,12 +25,51 @@ if TYPE_CHECKING:
         _OnClauseArgument,
     )
 
-_Self = TypeVar('_Self', bound='Select[Any]')
+_Self = TypeVar('_Self', bound='Any')
 
-__all__ = ('Select', 'select')
+__all__ = (
+    'CompoundSelect',
+    'Select',
+    'select',
+    'union',
+    'union_all',
+)
 
 
-class Select(StandardSelect):
+class _SettingsMixin:
+    _settings: Optional[dict[str, Any]] = None
+
+    @_generative
+    def settings(self: _Self, **settings: Any) -> _Self:
+        if not settings:
+            return self
+        merged = dict(self._settings) if self._settings else {}
+        merged.update(settings)
+        self._settings = merged
+        return self
+
+
+class CompoundSelect(_SettingsMixin, StandardCompoundSelect):
+    inherit_cache = True
+
+    @classmethod
+    def _create_union(cls, *selects: Any) -> CompoundSelect:
+        return cls(_CompoundSelectKeyword.UNION, *selects)
+
+    @classmethod
+    def _create_union_all(cls, *selects: Any) -> CompoundSelect:
+        return cls(_CompoundSelectKeyword.UNION_ALL, *selects)
+
+
+def union(*selects: Any) -> CompoundSelect:
+    return CompoundSelect._create_union(*selects)
+
+
+def union_all(*selects: Any) -> CompoundSelect:
+    return CompoundSelect._create_union_all(*selects)
+
+
+class Select(_SettingsMixin, StandardSelect):
     _with_cube = False
     _with_rollup = False
     _with_totals = False
@@ -46,7 +87,6 @@ class Select(StandardSelect):
         ('_sample_clause', InternalTraversal.dp_clauseelement),
         ('_limit_by_clause', InternalTraversal.dp_clauseelement),
         ('_array_join', InternalTraversal.dp_clauseelement),
-        ('_settings', InternalTraversal.dp_plain_dict),
     ]
 
     @staticmethod
@@ -142,14 +182,11 @@ class Select(StandardSelect):
         self._add_array_join(columns, left=True)
         return self
 
-    @_generative
-    def settings(self: _Self, **settings: Any) -> _Self:
-        if not settings:
-            return self
-        merged = dict(self._settings) if self._settings else {}
-        merged.update(settings)
-        self._settings = merged
-        return self
+    def union(self, *other: Any) -> CompoundSelect:
+        return CompoundSelect._create_union(self, *other)
+
+    def union_all(self, *other: Any) -> CompoundSelect:
+        return CompoundSelect._create_union_all(self, *other)
 
     def join(
         self: _Self,

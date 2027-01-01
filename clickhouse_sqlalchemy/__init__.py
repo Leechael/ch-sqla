@@ -5,11 +5,16 @@ from .orm.session import make_session
 from .sql import (
     MaterializedView,
     Table,
+    delete,
     external_table,
     functions,
     in_external,
+    insert,
     not_in_external,
     select,
+    union,
+    union_all,
+    update,
 )
 from .sql.functions import tuple_element
 
@@ -24,6 +29,11 @@ __all__ = (
     'Table',
     'MaterializedView',
     'select',
+    'union',
+    'union_all',
+    'insert',
+    'update',
+    'delete',
     'with_fill',
     'Lambda',
     'interval',

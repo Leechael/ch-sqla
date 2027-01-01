@@ -1,16 +1,17 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence, Sized
 from typing import TYPE_CHECKING, Any, Optional, Union
-from uuid import uuid4
 
-from sqlalchemy import Column, MetaData, exc, false, true
+from sqlalchemy import Column, exc, false, true
 from sqlalchemy.sql import coercions, elements, roles, sqltypes, visitors
+from sqlalchemy.sql.elements import ColumnClause
 from sqlalchemy.sql.schema import Table as TableBase
 from sqlalchemy.sql.type_api import TypeEngine, to_instance
 
 from .. import types
-from .schema import Table
+from .schema import ExternalTable, _has_external_data
 from .selectable import select
 
 if TYPE_CHECKING:
@@ -23,22 +24,37 @@ __all__ = (
 )
 
 _TypeArg = Union[TypeEngine[Any], type[TypeEngine[Any]]]
+_IDENT_NON_WORD_RE = re.compile(r'[^A-Za-z0-9_]+')
 
 
-def _has_external_data(table: TableBase) -> bool:
-    if 'clickhouse' not in table.dialect_options:
-        return False
-    ch_options = table.dialect_options['clickhouse']
-    non_defaults = getattr(ch_options, '_non_defaults', None)
-    if non_defaults is not None:
-        return 'data' in non_defaults and non_defaults['data'] is not None
-    return ch_options.get('data') is not None
+def _sanitize_ident_part(raw: str) -> str:
+    cleaned = _IDENT_NON_WORD_RE.sub('_', raw).strip('_')
+    return cleaned or 'scope'
+
+
+def _default_external_table_name(
+    exprs: Sequence[Any],
+    negate: bool,
+) -> str:
+    prefix = '_ch_ext_not_' if negate else '_ch_ext_'
+    parts = []
+    for expr in exprs:
+        part = getattr(expr, 'name', None)
+        if not isinstance(part, str) or not part:
+            part = 'scope'
+        parts.append(_sanitize_ident_part(part))
+    suffix = '__'.join(parts)
+    # Keep deterministic name well under ClickHouse's identifier length limit.
+    max_suffix = 64 - len(prefix)
+    if len(suffix) > max_suffix:
+        suffix = suffix[:max_suffix].rstrip('_') or 'scope'
+    return prefix + suffix
 
 
 def _add_external_table(
-    seen_by_name: dict[str, TableBase],
-    result: list[TableBase],
-    table: TableBase,
+    seen_by_name: dict[str, Any],
+    result: list[Any],
+    table: Any,
 ) -> None:
     existing = seen_by_name.get(table.name)
     if existing is None:
@@ -53,15 +69,15 @@ def _add_external_table(
 
 def collect_external_tables(
     statement: Any,
-    existing: Optional[Iterable[TableBase]] = None,
-) -> list[TableBase]:
+    existing: Optional[Iterable[Any]] = None,
+) -> list[Any]:
     """Collect external tables from ``existing`` and ``statement``.
 
-    Identical ``Table`` objects are deduplicated. Distinct external ``Table``
-    objects sharing the same name raise :class:`sqlalchemy.exc.ArgumentError`.
+    Identical table objects are deduplicated. Distinct external tables
+    sharing the same name raise :class:`sqlalchemy.exc.ArgumentError`.
     """
-    seen_by_name: dict[str, TableBase] = {}
-    result: list[TableBase] = []
+    seen_by_name: dict[str, Any] = {}
+    result: list[Any] = []
 
     if existing is not None:
         for table in existing:
@@ -70,7 +86,7 @@ def collect_external_tables(
     if isinstance(statement, elements.ClauseElement):
         for element in visitors.iterate(statement, {}):
             if (
-                isinstance(element, TableBase)
+                isinstance(element, (TableBase, ExternalTable))
                 and _has_external_data(element)
             ):
                 _add_external_table(seen_by_name, result, element)
@@ -95,7 +111,7 @@ def _deduplicate_rows(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
 
 def _normalize_external_data(
     data: Iterable[Any],
-    columns: Sequence[Column[Any]],
+    columns: Sequence[Any],
     deduplicate: bool,
 ) -> list[tuple[Any, ...]]:
     column_count = len(columns)
@@ -154,18 +170,25 @@ def _normalize_external_data(
 
 def external_table(
     name: str,
-    *columns: Column[Any],
+    *columns: Union[Column[Any], ColumnClause[Any]],
     data: Iterable[Any],
     deduplicate: bool = False,
-) -> Table:
+) -> ExternalTable:
     """Create a query-local ClickHouse external table carrying ``data``.
+
+    Uses a lightweight :class:`ExternalTable` (no ``MetaData``) whose cache
+    key excludes ``clickhouse_data`` so repeated calls hit the compiled
+    statement cache without pinning payloads.
 
     For single-column tables, ``data`` may contain either flat scalar values
     or 1-tuples. For multi-column tables, ``data`` must contain row sequences
     matching the column count.
     """
     rows = _normalize_external_data(data, columns, deduplicate=deduplicate)
-    return Table(name, MetaData(), *columns, clickhouse_data=rows)
+    clause_cols = [
+        ColumnClause(col.name, col.type) for col in columns
+    ]
+    return ExternalTable(name, *clause_cols, clickhouse_data=rows)
 
 
 def _resolve_external_column_type(
@@ -200,8 +223,6 @@ def _build_external_membership(
     if not materialized:
         return true() if negate else false()
 
-    table_name = name or f'_ch_ext_{uuid4().hex[:12]}'
-
     if isinstance(expr, elements.Tuple):
         exprs = list(expr.clauses)
         if not exprs:
@@ -226,8 +247,10 @@ def _build_external_membership(
             raise exc.ArgumentError(
                 'type_ must be a sequence matching the tuple width'
             )
+        table_name = name or _default_external_table_name(exprs, negate)
         cols = [
-            Column(f'c{i}', col_type) for i, col_type in enumerate(col_types)
+            ColumnClause(f'c{i}', col_type)
+            for i, col_type in enumerate(col_types)
         ]
         ext_tbl = external_table(
             table_name, *cols, data=materialized, deduplicate=deduplicate
@@ -240,10 +263,11 @@ def _build_external_membership(
         raise exc.ArgumentError(
             'type_ must be a single SQLAlchemy type for a scalar expression'
         )
+    table_name = name or _default_external_table_name((target,), negate)
     col_type = _resolve_external_column_type(target, explicit_type=type_)
     ext_tbl = external_table(
         table_name,
-        Column('v', col_type),
+        ColumnClause('v', col_type),
         data=materialized,
         deduplicate=deduplicate,
     )
@@ -263,7 +287,8 @@ def in_external(
 
     Supports both scalar expressions and ``sqlalchemy.tuple_(...)``.
     Empty ``values`` compiles directly to ``false()`` without sending an
-    external table.
+    external table. Uses a deterministic table name derived from ``expr``
+    when ``name`` is omitted so repeated calls share one compiled cache entry.
     """
     return _build_external_membership(
         expr,
@@ -287,7 +312,8 @@ def not_in_external(
 
     Supports both scalar expressions and ``sqlalchemy.tuple_(...)``.
     Empty ``values`` compiles directly to ``true()`` without sending an
-    external table.
+    external table. Uses a deterministic table name derived from ``expr``
+    when ``name`` is omitted so repeated calls share one compiled cache entry.
     """
     return _build_external_membership(
         expr,

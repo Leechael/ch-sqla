@@ -1,11 +1,26 @@
 import warnings
 
 from sqlalchemy import Column, MetaData, bindparam, func
+from sqlalchemy.sql.schema import Table as TableBase
 
 from clickhouse_sqlalchemy import Table, select, types
 from clickhouse_sqlalchemy.ext.clauses import Lambda, interval
-from clickhouse_sqlalchemy.sql.external import in_external
+from clickhouse_sqlalchemy.sql.external import (
+    _has_external_data,
+    external_table,
+    in_external,
+    not_in_external,
+)
+from clickhouse_sqlalchemy.sql.schema import ExternalTable
 from tests.testcase import CompilationTestCase
+
+
+def _flatten_key(obj):
+    if isinstance(obj, tuple):
+        for item in obj:
+            yield from _flatten_key(item)
+    else:
+        yield obj
 
 
 class SelectStatementCacheTestCase(CompilationTestCase):
@@ -75,8 +90,6 @@ class SelectStatementCacheTestCase(CompilationTestCase):
             'with_cube': select(t.c.a).group_by(t.c.a).with_cube(),
             'with_rollup': select(t.c.a).group_by(t.c.a).with_rollup(),
             'with_totals': select(t.c.a).group_by(t.c.a).with_totals(),
-            'settings_10': select(t.c.a).settings(max_execution_time=10),
-            'settings_20': select(t.c.a).settings(max_execution_time=20),
             'interval_min': select(t.c.a).where(
                 t.c.ts >= func.now() - interval(5, 'MINUTE')
             ),
@@ -100,6 +113,19 @@ class SelectStatementCacheTestCase(CompilationTestCase):
                 )
                 seen[ck.key] = name
 
+    def test_settings_do_not_fragment_cache_keys(self):
+        t = Table('t', MetaData(), Column('a', types.Int32))
+        k_plain = self._cache_key(select(t.c.a))
+        k_s1 = self._cache_key(
+            select(t.c.a).settings(max_execution_time=10, log_comment='req-1')
+        )
+        k_s2 = self._cache_key(
+            select(t.c.a).settings(max_execution_time=20, log_comment='req-2')
+        )
+        self.assertIsNotNone(k_plain)
+        self.assertEqual(k_plain.key, k_s1.key)
+        self.assertEqual(k_s1.key, k_s2.key)
+
     def test_lambda_opts_out_of_cache(self):
         t = Table(
             't', MetaData(), Column('arr', types.Array(types.Int32))
@@ -109,12 +135,60 @@ class SelectStatementCacheTestCase(CompilationTestCase):
         self.assertIsNone(self._cache_key(s1))
         self.assertIsNone(self._cache_key(s2))
 
-    def test_in_external_distinct_tables_never_share_cache_key(self):
+    def test_external_tables_share_value_cache_key_without_pinning_data(self):
         t = Table('t', MetaData(), Column('id', types.String))
-        s1 = select(t.c.id).where(in_external(t.c.id, ['a'], name='ext'))
-        s2 = select(t.c.id).where(in_external(t.c.id, ['b'], name='ext'))
+
+        # Deterministic unnamed in_external calls share 1 cache key.
+        s1 = select(t.c.id).where(in_external(t.c.id, ['secret-a']))
+        s2 = select(t.c.id).where(in_external(t.c.id, ['secret-b', 'secret-c']))
         k1 = self._cache_key(s1)
         k2 = self._cache_key(s2)
         self.assertIsNotNone(k1)
-        self.assertIsNotNone(k2)
-        self.assertNotEqual(k1.key, k2.key)
+        self.assertEqual(k1.key, k2.key)
+
+        # Named in_external / external_table calls share key when schema matches.
+        s_named_1 = select(t.c.id).where(
+            in_external(t.c.id, ['x'], name='scope')
+        )
+        s_named_2 = select(t.c.id).where(
+            in_external(t.c.id, ['y'], name='scope')
+        )
+        kn1 = self._cache_key(s_named_1)
+        kn2 = self._cache_key(s_named_2)
+        self.assertEqual(kn1.key, kn2.key)
+
+        # Cache key contains NO ExternalTable, external Table, or payload.
+        for item in _flatten_key(k1.key):
+            self.assertNotIsInstance(item, ExternalTable)
+            if isinstance(item, TableBase):
+                self.assertFalse(_has_external_data(item))
+            self.assertNotEqual(item, 'secret-a')
+
+        # in_external vs not_in_external produce distinct cache keys.
+        s_not = select(t.c.id).where(not_in_external(t.c.id, ['secret-a']))
+        self.assertNotEqual(k1.key, self._cache_key(s_not).key)
+
+        # Manual Table(..., clickhouse_data=...) also uses value cache key.
+        m_ext1 = Table(
+            'manual_ext',
+            MetaData(),
+            Column('v', types.String),
+            clickhouse_data=[('manual-1',)],
+        )
+        m_ext2 = Table(
+            'manual_ext',
+            MetaData(),
+            Column('v', types.String),
+            clickhouse_data=[('manual-2',)],
+        )
+        km1 = self._cache_key(select(t.c.id).where(t.c.id.in_(select(m_ext1.c.v))))
+        km2 = self._cache_key(select(t.c.id).where(t.c.id.in_(select(m_ext2.c.v))))
+        self.assertEqual(km1.key, km2.key)
+        for item in _flatten_key(km1.key):
+            if isinstance(item, TableBase):
+                self.assertFalse(_has_external_data(item))
+
+        # external_table() creates lightweight ExternalTable without MetaData.
+        ext = external_table('ids', Column('id', types.String), data=['a'])
+        self.assertIsInstance(ext, ExternalTable)
+        self.assertFalse(hasattr(ext, 'metadata'))

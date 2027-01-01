@@ -1,3 +1,5 @@
+import gc
+import weakref
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -412,6 +414,101 @@ async def test_statement_cache_isolation_with_external_tables_live():
 
             # Sanity check plain text() still executes.
             assert (await cached_conn.execute(text('SELECT 1'))).scalar() == 1
+    finally:
+        await _drop(engine, table_name)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_gc_and_compiled_cache_stability_for_in_external_and_settings():
+    from sqlalchemy.sql.schema import Table as TableBase
+    from clickhouse_sqlalchemy.sql.external import _has_external_data
+    from clickhouse_sqlalchemy.sql.schema import ExternalTable
+
+    table_name = _table_name('gc_cache')
+    meta = MetaData()
+    tbl = Table(
+        table_name,
+        meta,
+        Column('id', ch_types.Int32),
+        Column('version', ch_types.UInt64),
+        engines.ReplacingMergeTree('version', order_by='id'),
+    )
+    engine = _engine()
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(meta.create_all)
+            await conn.execute(
+                insert(tbl), [{'id': i, 'version': 1} for i in range(1, 25)]
+            )
+
+        # 1. 20 distinct in_external calls share exactly 1 cache entry and
+        #    return each call's own fresh rows.
+        cache = {}
+        async with engine.connect() as conn:
+            cached_conn = await conn.execution_options(compiled_cache=cache)
+            for i in range(1, 21):
+                batch = [i, i + 1]
+                rows = (
+                    await cached_conn.execute(
+                        select(tbl.c.id)
+                        .where(in_external(tbl.c.id, batch))
+                        .order_by(tbl.c.id)
+                    )
+                ).scalars().all()
+                assert rows == batch
+            assert len(cache) == 1
+
+            # Verify no ExternalTable / external Table appears in cache keys.
+            def _walk(obj):
+                if isinstance(obj, tuple):
+                    for item in obj:
+                        yield from _walk(item)
+                else:
+                    yield obj
+
+            for ck in cache:
+                for item in _walk(ck):
+                    assert not isinstance(item, ExternalTable)
+                    if isinstance(item, TableBase):
+                        assert not _has_external_data(item)
+
+        # 2. 20 distinct .settings(log_comment=...) calls share 1 cache entry.
+        settings_cache = {}
+        async with engine.connect() as conn:
+            cached_conn = await conn.execution_options(
+                compiled_cache=settings_cache
+            )
+            for i in range(20):
+                rows = (
+                    await cached_conn.execute(
+                        select(tbl.c.id)
+                        .where(tbl.c.id <= 5)
+                        .settings(log_comment=f'req-{i}', max_result_rows=50)
+                    )
+                ).scalars().all()
+                assert len(rows) == 5
+            assert len(settings_cache) == 1
+
+            # Per-call setting still takes effect on cache hit (max_result_rows=1
+            # rejects the 5-row result; 0 means unlimited in ClickHouse).
+            with pytest.raises(Exception):
+                await cached_conn.execute(
+                    select(tbl.c.id)
+                    .where(tbl.c.id <= 5)
+                    .settings(max_result_rows=1, result_overflow_mode='throw')
+                )
+            assert len(settings_cache) == 1
+
+        # 3. 100 in_external calls create zero cyclic GC garbage.
+        gc.collect()
+        ext_refs = []
+        for i in range(100):
+            pred = in_external(tbl.c.id, [i, i + 1])
+            ext_refs.append(weakref.ref(pred))
+            del pred
+        # ExternalTable has no MetaData cycles; refcount drops them immediately.
+        assert all(r() is None for r in ext_refs)
     finally:
         await _drop(engine, table_name)
         await engine.dispose()
