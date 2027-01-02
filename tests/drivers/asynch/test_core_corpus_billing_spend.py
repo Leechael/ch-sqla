@@ -230,10 +230,6 @@ def _usage_row(
     }
 
 
-def _now_naive() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
-
-
 async def _snowflake_expr(conn):
     """Return generateSnowflakeID() on ClickHouse versions that provide it."""
     sys_fns = Table(
@@ -268,11 +264,8 @@ async def test_monthly_totals_and_usage_meter_summaries():
     usage = _make_usage_meter(usage_name, meta)
     engine = _engine()
     try:
-        now = _now_naive()
-        cur_hour = now.replace(minute=0, second=0) - timedelta(hours=2)
-        prev_month = (cur_hour.replace(day=1) - timedelta(days=1)).replace(
-            day=15, hour=10, minute=0, second=0
-        )
+        cur_hour = datetime(2026, 3, 15, 10, 0, 0)
+        prev_month = datetime(2026, 2, 15, 10, 0, 0)
         m1 = cur_hour.replace(day=1).date()
         m0 = prev_month.replace(day=1).date()
 
@@ -603,8 +596,7 @@ async def test_billing_queries_repair_and_gap_detection():
     usage = _make_usage_meter(usage_name, meta)
     engine = _engine()
     try:
-        now = _now_naive()
-        t0 = now.replace(minute=0, second=0) - timedelta(hours=3)
+        t0 = datetime(2026, 3, 15, 10, 0, 0)
         t1 = t0 + timedelta(hours=1)
         t2 = t1 + timedelta(hours=1)
 
@@ -1554,7 +1546,7 @@ async def test_payment_webhooks_and_admission_resets():
     rst = _make_admission_resets(rst_name, meta)
     engine = _engine()
     try:
-        base = _now_naive() - timedelta(hours=2)
+        base = datetime(2026, 3, 15, 10, 0, 0)
         base_utc = base.replace(tzinfo=timezone.utc)
         reset_uuid = str(uuid.uuid4())
         reset_uuid_2 = str(uuid.uuid4())
