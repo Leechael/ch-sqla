@@ -19,7 +19,7 @@ from .sql import (
 from .sql.functions import tuple_element
 
 
-VERSION = (0, 5, 1)
+VERSION = (0, 5, 2)
 __version__ = '.'.join(str(x) for x in VERSION)
 
 

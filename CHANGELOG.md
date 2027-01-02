@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.5.2] - 2027-01-02
+### Added
+- [SQL] Add query-local external table helpers (`external_table`, `in_external`, `not_in_external`) with automatic collection across `Select`, `Join`, `Subquery`, `CTE`, `CompoundSelect`, `Insert.from_select`, and ORM queries, plus an opt-in `max_expanding_in_size` fuse.
+- [SQL] Add `interval(value, unit)`, `tuple_element(expr, index)`, chainable `.settings(**settings)` across `select`, `insert`, `update`, `delete`, `union`, `union_all`, and ORM `Query`, and typed ClickHouse built-in functions in `clickhouse_sqlalchemy.sql.functions`.
+- [Typing] Ship PEP 561 `py.typed`, Python 3.9+ type annotations on Core query builders, and top-level exports for `Lambda`, `interval`, `tuple_element`, `external_table`, `in_external`, `not_in_external`, `insert`, `update`, `delete`, `union`, `union_all`, `types`, and `functions`.
+
+### Changed
+- [SQL] Restore SQLAlchemy 2.0 statement caching on `Select` with GC-safe value-based cache keys on lightweight `ExternalTable` instances, deterministic default external table names, and out-of-band `_settings` excluded from cache keys.
+
+### Fixed
+- [SQL] Parenthesize multi-argument and zero-argument `Lambda` parameter lists for ClickHouse 22.5/23.8 compatibility.
+- [SQL] Flatten `Nested` dict columns in single-row `insert().values(...)` statements, including when mixed with inline SQL expressions such as `func.generateSnowflakeID()`.
+
 ## [0.5.1] - 2026-12-25
 ### Added
 - [asynch] Document how one engine uses several ClickHouse nodes through `alt_hosts`, and what the limits are. New tests cover this together with the connection pool.
