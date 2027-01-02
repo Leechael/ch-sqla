@@ -1,8 +1,14 @@
-from sqlalchemy import exc
+from __future__ import annotations
+
+from typing import Any, Callable, Optional
+
+from sqlalchemy import exc, literal_column
 from sqlalchemy.sql import coercions, roles, sqltypes, type_api
+from sqlalchemy.sql.cache_key import NO_CACHE
 from sqlalchemy.sql.elements import (
     BindParameter,
     BooleanClauseList,
+    ClauseElement,
     ColumnElement,
     ClauseList,
     _label_reference,
@@ -10,9 +16,11 @@ from sqlalchemy.sql.elements import (
 from sqlalchemy.sql.util import _offset_or_limit_clause
 from sqlalchemy.sql.visitors import InternalTraversal, Visitable
 
+from .. import types
+
 
 class SampleParam(BindParameter):
-    pass
+    inherit_cache = True
 
 
 def sample_clause(element):
@@ -32,7 +40,13 @@ def sample_clause(element):
         return SampleParam(None, element, unique=True)
 
 
-class LimitByClause:
+class LimitByClause(ClauseElement):
+    __visit_name__ = 'limit_by'
+    _traverse_internals = [
+        ('by_clauses', InternalTraversal.dp_clauseelement),
+        ('limit', InternalTraversal.dp_clauseelement),
+        ('offset', InternalTraversal.dp_clauseelement),
+    ]
 
     def __init__(self, by_clauses, limit, offset):
         self.by_clauses = ClauseList(
@@ -83,7 +97,14 @@ class WithFill(_label_reference):
         ('step', InternalTraversal.dp_clauseelement),
     ]
 
-    def __init__(self, element, *, from_=None, to=None, step=None):
+    def __init__(
+        self,
+        element: Any,
+        *,
+        from_: Optional[Any] = None,
+        to: Optional[Any] = None,
+        step: Optional[Any] = None,
+    ) -> None:
         super().__init__(coercions.expect(roles.OrderByRole, element))
         self.from_, self.to, self.step = (
             coercions.expect(roles.ExpressionElementRole, value)
@@ -96,18 +117,80 @@ class Lambda(ColumnElement):
     """Represent a lambda function, ``Lambda(lambda x: 2 * x)``."""
 
     __visit_name__ = 'lambda'
+    inherit_cache = False
 
-    def __init__(self, func):
+    def __init__(self, func: Callable[..., Any]) -> None:
         if not callable(func):
             raise exc.ArgumentError('func must be callable')
 
         self.type = type_api.NULLTYPE
         self.func = func
 
+    def _gen_cache_key(self, anon_map, bindparams):
+        # Distinct Python callables cannot safely share a compiled cache key.
+        anon_map[NO_CACHE] = True
+        return None
+
 
 class ArrayJoin(ClauseList):
     __visit_name__ = 'array_join'
+    inherit_cache = True
 
 
 class LeftArrayJoin(ClauseList):
     __visit_name__ = 'left_array_join'
+    inherit_cache = True
+
+
+_INTERVAL_UNIT_TYPES = {
+    'NANOSECOND': types.IntervalNanosecond,
+    'MICROSECOND': types.IntervalMicrosecond,
+    'MILLISECOND': types.IntervalMillisecond,
+    'SECOND': types.IntervalSecond,
+    'MINUTE': types.IntervalMinute,
+    'HOUR': types.IntervalHour,
+    'DAY': types.IntervalDay,
+    'WEEK': types.IntervalWeek,
+    'MONTH': types.IntervalMonth,
+    'QUARTER': types.IntervalQuarter,
+    'YEAR': types.IntervalYear,
+}
+
+INTERVAL_UNITS = frozenset(_INTERVAL_UNIT_TYPES)
+
+
+class Interval(ColumnElement[Any]):
+    """Represent a ClickHouse ``INTERVAL <value> <UNIT>`` expression."""
+
+    __visit_name__ = 'clickhouse_interval'
+    _traverse_internals = [
+        ('value', InternalTraversal.dp_clauseelement),
+        ('unit', InternalTraversal.dp_string),
+    ]
+
+    def __init__(self, value: Any, unit: str) -> None:
+        if not isinstance(unit, str):
+            raise ValueError(f'Invalid ClickHouse interval unit: {unit!r}')
+        normalized_unit = unit.strip().upper()
+        unit_type = _INTERVAL_UNIT_TYPES.get(normalized_unit)
+        if unit_type is None:
+            allowed = ', '.join(sorted(INTERVAL_UNITS))
+            raise ValueError(
+                f'Invalid ClickHouse interval unit {unit!r}. '
+                f'Expected one of: {allowed}'
+            )
+        if isinstance(value, bool):
+            raise ValueError(
+                'Interval value must be an integer or SQL expression'
+            )
+        if isinstance(value, int):
+            self.value: ColumnElement[Any] = literal_column(str(value))
+        else:
+            self.value = coercions.expect(roles.ExpressionElementRole, value)
+        self.unit = normalized_unit
+        self.type = unit_type()
+
+
+def interval(value: Any, unit: str) -> Interval:
+    """Create a ClickHouse ``INTERVAL <value> <UNIT>`` expression."""
+    return Interval(value, unit)

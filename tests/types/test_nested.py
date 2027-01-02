@@ -1,6 +1,6 @@
 from contextlib import contextmanager
 
-from sqlalchemy import Column, func, inspect, literal, select, text
+from sqlalchemy import bindparam, Column, func, inspect, literal, select, text
 from sqlalchemy.orm import Session, registry
 
 from clickhouse_sqlalchemy import Table, engines, types
@@ -468,6 +468,79 @@ class NestedTypeTestCase(BaseTestCase):
                                 'age': [34],
                             },
                         }
+                    )
+        finally:
+            with self.session.bind.connect() as connection:
+                table.drop(bind=connection, if_exists=True)
+
+
+    def test_single_row_insert_values_with_inline_expr_and_nested(self):
+        table = self._nested_table()
+        with self._nested_connection(1) as connection:
+            table.drop(bind=connection, if_exists=True)
+            table.create(bind=connection)
+
+        try:
+            with self._nested_connection(1) as connection:
+                connection.execute(
+                    table.insert().values(
+                        id=func.toUInt32(10),
+                        members={'name': ['alice', 'bob'], 'age': [30, 25]},
+                    )
+                )
+                connection.execute(
+                    table.insert().values(
+                        id=11,
+                        members={'name': ['carol'], 'age': [40]},
+                    )
+                )
+                connection.execute(
+                    table.insert().values(
+                        id=func.toUInt32(12),
+                        members=bindparam('custom_members'),
+                    ),
+                    {'custom_members': {'name': ['dave'], 'age': [22]}},
+                )
+                rows = connection.execute(
+                    select(
+                        table.c.id,
+                        table.c.members.name_,
+                        table.c.members.age,
+                    ).order_by(table.c.id)
+                ).fetchall()
+                self.assertEqual(
+                    rows,
+                    [
+                        (10, ['alice', 'bob'], [30, 25]),
+                        (11, ['carol'], [40]),
+                        (12, ['dave'], [22]),
+                    ],
+                )
+        finally:
+            with self._nested_connection(1) as connection:
+                table.drop(bind=connection, if_exists=True)
+
+    def test_single_row_insert_values_respects_flatten_nested_zero(self):
+        if self.session.bind.dialect.driver != 'native':
+            self.skipTest('session-level SET tracking is native-specific')
+
+        table = self._nested_table()
+        with self._nested_connection(1) as connection:
+            table.drop(bind=connection, if_exists=True)
+            table.create(bind=connection)
+
+        try:
+            with self.session.bind.connect() as connection:
+                connection.execute(text('SET flatten_nested = 0'))
+                with self.assertRaisesRegex(
+                    NotImplementedError,
+                    'flatten_nested=0 insert support is not implemented',
+                ):
+                    connection.execute(
+                        table.insert().values(
+                            id=func.toUInt32(1),
+                            members={'name': ['alice'], 'age': [34]},
+                        )
                     )
         finally:
             with self.session.bind.connect() as connection:

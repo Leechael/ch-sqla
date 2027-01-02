@@ -10,7 +10,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.engine import default, reflection
 from sqlalchemy.sql import (
-    compiler, elements, type_api
+    compiler, elements, type_api, visitors
 )
 from sqlalchemy.util import (
     warn,
@@ -28,6 +28,11 @@ from .util import (
 )
 from .. import types
 from ..exceptions import DatabaseException
+from ..sql.external import (
+    _check_expanding_param_value,
+    _validate_max_expanding_in_size,
+    collect_external_tables,
+)
 
 # Column specifications
 colspecs = {}
@@ -139,6 +144,13 @@ class ClickHouseExecutionContextBase(default.DefaultExecutionContext):
         **kwargs,
     ):
         cls._validate_nested_insert_parameter_groups(compiled, parameters)
+        execution_options = cls._apply_clickhouse_execution_options(
+            execution_options, invoked_statement, compiled,
+        )
+        cls._validate_expanding_in_size(
+            dialect, execution_options, compiled, parameters,
+            extracted_parameters,
+        )
         if (
             'param_dict' not in
             default.DefaultExecutionContext._init_compiled.__code__.co_varnames
@@ -150,6 +162,78 @@ class ClickHouseExecutionContextBase(default.DefaultExecutionContext):
             cache_hit=cache_hit,
             **kwargs
         )
+
+    @staticmethod
+    def _apply_clickhouse_execution_options(
+        execution_options, invoked_statement, compiled,
+    ):
+        statement = invoked_statement
+        if not isinstance(statement, elements.ClauseElement):
+            statement = getattr(compiled, 'statement', None)
+
+        updates = {}
+
+        stmt_settings = getattr(invoked_statement, '_settings', None)
+        if not stmt_settings and compiled is not None:
+            stmt_settings = getattr(
+                getattr(compiled, 'statement', None), '_settings', None
+            )
+        if stmt_settings:
+            explicit_settings = execution_options.get('settings') or {}
+            updates['settings'] = {**stmt_settings, **explicit_settings}
+
+        explicit_ext = execution_options.get('external_tables')
+        collected_ext = collect_external_tables(
+            statement, existing=explicit_ext,
+        )
+        if collected_ext or explicit_ext is not None:
+            updates['external_tables'] = collected_ext
+
+        if not updates:
+            return execution_options
+        if hasattr(execution_options, 'union'):
+            return execution_options.union(updates)
+        return {**execution_options, **updates}
+
+    @staticmethod
+    def _validate_expanding_in_size(
+        dialect, execution_options, compiled, parameters,
+        extracted_parameters,
+    ):
+        if 'max_expanding_in_size' in execution_options:
+            limit = _validate_max_expanding_in_size(
+                execution_options['max_expanding_in_size']
+            )
+        else:
+            limit = getattr(dialect, 'max_expanding_in_size', None)
+
+        if limit is None:
+            return
+
+        post_compile_params = getattr(compiled, 'post_compile_params', None)
+        if not post_compile_params:
+            return
+
+        if parameters and len(parameters) > 1:
+            return
+
+        raw_params = parameters[0] if parameters else None
+        params_map = compiled.construct_params(
+            raw_params,
+            escape_names=False,
+            extracted_parameters=extracted_parameters,
+        )
+        for bind in post_compile_params:
+            if not bind.expanding:
+                continue
+            escaped_name = compiled.bind_names.get(bind)
+            if escaped_name in params_map:
+                value = params_map[escaped_name]
+            else:
+                value = params_map.get(bind.key)
+            _check_expanding_param_value(
+                escaped_name or bind.key, value, limit,
+            )
 
     @staticmethod
     def _validate_nested_insert_parameter_groups(compiled, parameters):
@@ -268,6 +352,7 @@ class ClickHouseDialect(default.DefaultDialect):
     supports_table_comment_reflection = True
 
     engine_reflection = True  # Disables engine reflection from URL.
+    max_expanding_in_size = None
 
     max_identifier_length = 127
     default_paramstyle = 'pyformat'
@@ -305,11 +390,15 @@ class ClickHouseDialect(default.DefaultDialect):
         self,
         json_serializer=None,
         json_deserializer=None,
+        max_expanding_in_size=None,
         **kwargs,
     ):
         default.DefaultDialect.__init__(self, **kwargs)
         self._json_deserializer = json_deserializer
         self._json_serializer = json_serializer
+        self.max_expanding_in_size = _validate_max_expanding_in_size(
+            max_expanding_in_size
+        )
         self._flatten_nested_settings = weakref.WeakKeyDictionary()
         self._warned_flatten_nested_tracking_unavailable = False
 
@@ -760,7 +849,6 @@ class ClickHouseDialect(default.DefaultDialect):
             insert_stmt = context.compiled.statement
             if (
                 insert_stmt.select is not None
-                or insert_stmt._values
                 or getattr(insert_stmt, '_multi_values', None)
             ):
                 return statement, parameters
@@ -778,7 +866,15 @@ class ClickHouseDialect(default.DefaultDialect):
         if not all(isinstance(row, Mapping) for row in rows):
             return statement, parameters
 
-        bind_names = getattr(context.compiled, 'escaped_bind_names', {})
+        base_bind_names = getattr(context.compiled, 'escaped_bind_names', {})
+        bind_names, inline_exprs, bind_by_key = (
+            self._extract_insert_values_metadata(
+                table, insert_stmt, context.compiled, base_bind_names
+            )
+        )
+        if inline_exprs and is_many and len(rows) > 1:
+            return statement, parameters
+
         if self._flatten_nested_disabled(context, cursor):
             if any(
                 bind_names.get(column.key, column.key) in row
@@ -811,6 +907,7 @@ class ClickHouseDialect(default.DefaultDialect):
             bind_name = bind_names.get(column.key, column.key)
             if (
                 default is None or not default.is_clause_element
+                or column in inline_exprs
                 or bind_name in expanded[0]
             ):
                 continue
@@ -831,19 +928,23 @@ class ClickHouseDialect(default.DefaultDialect):
         compiler = self.statement_compiler(
             self, insert_stmt, schema_translate_map=schema_translate_map
         )
+        include_values = (
+            self.renders_insert_values_template or bool(inline_exprs)
+        )
         child_bind_names = None
-        if self.renders_insert_values_template:
+        if include_values:
             child_bind_names = self._build_nested_child_bind_names(
                 table, expanded[0], compiler
             )
         statement = self._render_flattened_nested_insert(
             table, expanded[0], insert_stmt,
-            include_values_template=self.renders_insert_values_template,
+            include_values_template=include_values,
             bind_names=bind_names, schema_translate_map=schema_translate_map,
             child_bind_names=child_bind_names, compiler=compiler,
+            inline_exprs=inline_exprs, bind_by_key=bind_by_key,
         )
         driver_rows = expanded
-        if self.renders_insert_values_template:
+        if include_values:
             if any(k != v for k, v in child_bind_names.items()):
                 driver_rows = [
                     {child_bind_names.get(key, key): value
@@ -864,6 +965,53 @@ class ClickHouseDialect(default.DefaultDialect):
         parameters = driver_rows if is_many else driver_rows[0]
 
         return statement, parameters
+
+    @staticmethod
+    def _extract_insert_values_metadata(
+        table, insert_stmt, compiled, base_bind_names
+    ):
+        """Return ``(bind_names, inline_exprs, bind_by_key)`` for INSERT."""
+        values = getattr(insert_stmt, '_values', None)
+        if not values:
+            return base_bind_names, {}, {}
+
+        bind_by_key = {
+            bind.key: name
+            for bind, name in getattr(compiled, 'bind_names', {}).items()
+        }
+        effective_bind_names = dict(base_bind_names)
+        inline_exprs = {}
+        missing = object()
+
+        for column in table.columns:
+            expr = missing
+            for key in (column, column.key, column.name):
+                if key in values:
+                    expr = values[key]
+                    break
+            if expr is missing:
+                continue
+            if isinstance(expr, elements.BindParameter):
+                bound_name = bind_by_key.get(expr.key)
+                if bound_name is not None:
+                    effective_bind_names[column.key] = bound_name
+            elif isinstance(expr, elements.ClauseElement):
+                inline_exprs[column] = expr
+
+        return effective_bind_names, inline_exprs, bind_by_key
+
+    @staticmethod
+    def _bind_inline_expr_params(compiler, expr, bind_by_key):
+        if bind_by_key:
+            for element in visitors.iterate(expr, {}):
+                if (
+                    isinstance(element, elements.BindParameter)
+                    and element.key in bind_by_key
+                ):
+                    bname = bind_by_key[element.key]
+                    compiler.bind_names[element] = bname
+                    compiler.binds[bname] = element
+        return expr
 
     @staticmethod
     def _get_nested_insert_columns(table):
@@ -1198,6 +1346,7 @@ class ClickHouseDialect(default.DefaultDialect):
         self, table, row, insert_stmt, include_values_template,
         bind_names=None, schema_translate_map=None,
         child_bind_names=None, compiler=None,
+        inline_exprs=None, bind_by_key=None,
     ):
         """Build the INSERT text with dotted Nested column names.
 
@@ -1220,6 +1369,13 @@ class ClickHouseDialect(default.DefaultDialect):
 
         for column in table.columns:
             if isinstance(column.type, types.Nested):
+                if inline_exprs and column in inline_exprs:
+                    expr = self._bind_inline_expr_params(
+                        compiler, inline_exprs[column], bind_by_key
+                    )
+                    columns.append(preparer.format_column(column))
+                    binds.append(compiler.process(expr))
+                    continue
                 child_keys = [
                     '%s.%s' % (column.name, child.name)
                     for child in column.type.columns
@@ -1241,6 +1397,14 @@ class ClickHouseDialect(default.DefaultDialect):
                         )
                     )
                     binds.append('%%(%s)s' % bind_name)
+                continue
+
+            if inline_exprs and column in inline_exprs:
+                expr = self._bind_inline_expr_params(
+                    compiler, inline_exprs[column], bind_by_key
+                )
+                columns.append(preparer.format_column(column))
+                binds.append(compiler.process(expr))
                 continue
 
             bind_name = bind_names.get(column.key, column.key)

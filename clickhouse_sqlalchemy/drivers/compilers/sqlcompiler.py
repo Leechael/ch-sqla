@@ -11,6 +11,7 @@ import clickhouse_sqlalchemy.sql.functions  # noqa:F401
 
 from ... import types
 from ...ext.clauses import _Prewhere
+from ...sql.external import _check_expanding_param_value
 
 
 class ClickHouseSQLCompiler(compiler.SQLCompiler):
@@ -89,6 +90,9 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
             self.process(func.clauses.clauses[2], **kw)
         )
 
+    def visit_clickhouse_interval(self, element, **kw):
+        return f'INTERVAL {self.process(element.value, **kw)} {element.unit}'
+
     def visit_with_fill(self, element, **kw):
         text = self.process(element.element, **kw) + ' WITH FILL'
         for keyword, value in (
@@ -143,7 +147,10 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
         if keywords:
             raise exc.CompileError('Lambdas with **kwargs are not supported')
 
-        text = ', '.join(spec.args) + ' -> '
+        if len(spec.args) == 1:
+            text = f'{spec.args[0]} -> '
+        else:
+            text = f'({", ".join(spec.args)}) -> '
 
         args = [literal_column(arg) for arg in spec.args]
         text += self.process(func(*args), **kw)
@@ -505,6 +512,17 @@ class ClickHouseSQLCompiler(compiler.SQLCompiler):
         self.stack.pop(-1)
 
         return text
+
+    def _literal_execute_expanding_parameter_literal_binds(
+        self, parameter, values, bind_expression_template=None
+    ):
+        limit = getattr(self.dialect, 'max_expanding_in_size', None)
+        if limit is not None:
+            _check_expanding_param_value(parameter.key, values, limit)
+        return super()._literal_execute_expanding_parameter_literal_binds(
+            parameter, values,
+            bind_expression_template=bind_expression_template,
+        )
 
     def render_literal_value(self, value, type_):
         if value is None:

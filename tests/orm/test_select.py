@@ -386,15 +386,20 @@ class SelectTestCase(CompilationTestCase):
                 self.assertIn('FROM t1 FINAL LIMIT 5) AS anon_1', sql)
                 self.assertEqual(sql.count('FINAL'), 1)
 
-    def test_query_modifiers_opt_out_of_caching_when_nested(self):
+    def test_query_modifiers_have_distinct_cache_keys_when_nested(self):
         table = self._make_table()
         query = self.session.query(table.c.x)
-        self.assertIsNotNone(query.statement._generate_cache_key())
+        plain_nested_key = select(query.statement.subquery())._generate_cache_key()
+        self.assertIsNotNone(plain_nested_key)
+        seen_keys = {plain_nested_key.key}
         for modified in (query.final(), query.sample(0.25),
                          query.limit_by([table.c.x], limit=2)):
             with self.subTest(query=modified):
                 nested = select(modified.statement.subquery())
-                self.assertIsNone(nested._generate_cache_key())
+                nested_key = nested._generate_cache_key()
+                self.assertIsNotNone(nested_key)
+                self.assertNotIn(nested_key.key, seen_keys)
+                seen_keys.add(nested_key.key)
 
     def test_lambda_functions(self):
         query = self.session.query(
@@ -619,7 +624,7 @@ class QueryModifierCacheTestCase(TestCase):
                             [groups], limit=1, offset=2
                         ).all()], [2]
                     )
-                    self.assertEqual(len(cache), 1)
+                    self.assertEqual(len(cache), 3)
 
 
 class JoinTestCase(CompilationTestCase):

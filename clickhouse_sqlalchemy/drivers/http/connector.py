@@ -139,6 +139,12 @@ class Cursor(object):
         else:
             execution_options = {}
 
+        if execution_options.get('external_tables'):
+            raise NotImplementedError(
+                'External tables are not supported by the HTTP driver; '
+                'use the native or asynch driver instead.'
+            )
+
         settings = execution_options.get('settings')
         if settings:
             raw_settings = ", ".join(
